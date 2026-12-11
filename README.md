@@ -1,4 +1,4 @@
-# Depósito Norte
+# Mi Depósito
 
 Aplicación web en TypeScript (Next.js) para administrar un depósito con racks, estanterías, stock, entradas/salidas, roles y métricas. Lista para desplegar en Vercel o publicar desde Cursor.
 

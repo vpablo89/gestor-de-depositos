@@ -47,7 +47,7 @@ export function AppShell({
             </span>
             <span>
               <span className="block font-heading text-lg tracking-tight text-white">
-                Depósito Norte
+                Mi Depósito
               </span>
               <span className="block text-xs text-teal-100/70">
                 Control de almacén

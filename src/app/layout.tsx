@@ -21,7 +21,7 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Depósito Norte · Gestión de almacén",
+  title: "Mi Depósito · Gestión de almacén",
   description:
     "Administración de racks, estanterías, stock, entradas, salidas y métricas del depósito.",
 };
