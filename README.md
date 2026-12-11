@@ -1,6 +1,6 @@
 # Mi Depósito
 
-Aplicación web en TypeScript (Next.js) para administrar un depósito con racks, estanterías, stock, entradas/salidas, roles y métricas. Lista para desplegar en Vercel o publicar desde Cursor.
+Aplicación web en TypeScript (Next.js) para administrar un depósito con racks, estanterías, stock, entradas/salidas, roles y métricas.
 
 ## Qué incluye
 
@@ -14,17 +14,44 @@ Aplicación web en TypeScript (Next.js) para administrar un depósito con racks,
 
 ## Cómo correr en local
 
+Requisitos: Node.js 20+ y npm.
+
 ```bash
+git clone https://github.com/<tu-usuario>/gestor-de-depositos.git
+cd gestor-de-depositos
 npm install
 npm run dev
 ```
 
 Abrí [http://127.0.0.1:3457](http://127.0.0.1:3457). Sin `DATABASE_URL` usa PGlite local (carpeta `.pglite/`) y carga datos de ejemplo.
 
-## Despliegue
+## Publicar en GitHub (para Vercel e IDE)
 
-- **Vercel**: conectá el repo, framework Next.js. Para persistencia compartida necesitás Postgres (`DATABASE_URL`).
-- **Cursor publish-app**: el proyecto declara Postgres en `cursor-app.json`. En el publish se crea la base y se aplican las migraciones en el build.
+El código vive hoy en Origin (`pablo-vera/gestor-de-depositos`). Para tenerlo en GitHub:
+
+1. Creá un repositorio vacío en GitHub (sin README ni `.gitignore`): por ejemplo `gestor-de-depositos`.
+2. En tu PC (Cursor Desktop, PowerShell o WSL), cloná Origin y empujá a GitHub:
+
+```bash
+# Una vez: autenticá Origin en tu máquina
+# https://origin.cursor.com — o desde Cursor: origin auth login && origin auth setup-git
+
+git clone https://origin.cursor.com/pablo-vera/gestor-de-depositos.git
+cd gestor-de-depositos
+git remote add github https://github.com/<tu-usuario>/gestor-de-depositos.git
+git push -u github main
+```
+
+Después podés abrir esa carpeta en Cursor o VS Code y trabajar contra el remoto de GitHub.
+
+## Despliegue en Vercel
+
+1. En [vercel.com](https://vercel.com) → **Add New Project** → importá el repo de GitHub.
+2. Framework: **Next.js** (detectado solo). Build: `npm run build`.
+3. Agregá la variable de entorno **`DATABASE_URL`** con una connection string de Postgres (Vercel Postgres, Neon, Supabase, etc.).
+4. Deploy. En el build se corren las migraciones (`scripts/migrate.mjs`).
+
+Sin `DATABASE_URL` el build puede usar PGlite, pero en Vercel lo persistente requiere Postgres.
 
 ## Roles
 
