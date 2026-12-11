@@ -20,7 +20,6 @@ function matchesQuery(product: Product, query: string): boolean {
     product.description_en,
     product.brand,
     product.category,
-    product.physical_details,
   ]
     .join(" ")
     .toLowerCase()
@@ -107,8 +106,8 @@ export function PanelQuickSearch({
         </div>
         {!searching ? (
           <p className="mt-2 text-sm text-[#5d7479]">
-            Escribí al menos 2 caracteres para ver coincidencias por código,
-            descripción, marca o categoría.
+            Escribí al menos 2 caracteres para buscar por código, nombre, marca
+            o categoría.
           </p>
         ) : null}
       </section>
