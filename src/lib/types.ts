@@ -1,0 +1,116 @@
+export type AppRole =
+  | "administrador"
+  | "propietario"
+  | "responsable"
+  | "operario"
+  | "lectura";
+
+export type MovementType = "entrada" | "salida";
+
+export type ShelfKind = "standard" | "aerial";
+
+export type Product = {
+  id: string;
+  code: string;
+  description_es: string;
+  description_en: string;
+  brand: string;
+  category: string;
+  weight_kg: number | null;
+  width_cm: number | null;
+  height_cm: number | null;
+  depth_cm: number | null;
+  stock: number;
+  expiry_date: string | null;
+  photo_url: string | null;
+  physical_details: string;
+  created_at: string;
+};
+
+export type Rack = {
+  id: string;
+  name: string;
+  orientation: string;
+  positions: number;
+  levels: number;
+};
+
+export type RackSlot = {
+  id: string;
+  rack_id: string;
+  position: number;
+  level: number;
+};
+
+export type Pallet = {
+  id: string;
+  slot_id: string;
+  label: string;
+};
+
+export type PalletItem = {
+  id: string;
+  pallet_id: string;
+  product_id: string;
+  quantity: number;
+};
+
+export type Shelf = {
+  id: string;
+  name: string;
+  kind: ShelfKind;
+  width_cm: number;
+  height_cm: number | null;
+  length_cm: number | null;
+  levels: number;
+  sort_order: number;
+};
+
+export type ShelfItem = {
+  id: string;
+  shelf_id: string;
+  level: number;
+  product_id: string;
+  quantity: number;
+};
+
+export type Movement = {
+  id: string;
+  movement_type: MovementType;
+  product_id: string;
+  quantity: number;
+  person_name: string;
+  person_role: string;
+  notes: string;
+  location_label: string;
+  created_at: string;
+};
+
+export type SlotOccupancy = {
+  slot: RackSlot;
+  pallet: Pallet | null;
+  items: Array<PalletItem & { product: Product }>;
+};
+
+export type MetricsSummary = {
+  totalProducts: number;
+  totalStock: number;
+  entradas: number;
+  salidas: number;
+  occupancyPercent: number;
+  topSalidas: Array<{ product: Product; quantity: number }>;
+  bottomSalidas: Array<{ product: Product; quantity: number }>;
+  monthly: Array<{ month: string; entradas: number; salidas: number }>;
+  byProductMonthly: Array<{
+    productCode: string;
+    productName: string;
+    entradas: number;
+    salidas: number;
+  }>;
+  expiring: Product[];
+  averages: {
+    avgEntradas: number;
+    avgSalidas: number;
+    salidaSharePercent: number;
+  };
+};
