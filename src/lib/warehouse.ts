@@ -1,9 +1,11 @@
 import { sql } from "@/lib/db";
+import { levelLabel } from "@/lib/labels";
 import { ensureSeeded } from "@/lib/seed";
 import type {
   MetricsSummary,
   Movement,
   Product,
+  ProductLocation,
   Rack,
   Shelf,
   SlotOccupancy,
@@ -218,6 +220,18 @@ export async function listMovements(limit = 100): Promise<
     notes: String(row.notes ?? ""),
     location_label: String(row.location_label ?? ""),
     created_at: asIso(row.created_at),
+    inbound_kind: (row.inbound_kind as Movement["inbound_kind"]) ?? null,
+    remito_fecha: asDateOnly(row.remito_fecha),
+    remito_numero: row.remito_numero == null ? null : String(row.remito_numero),
+    remito_detalle:
+      row.remito_detalle == null ? null : String(row.remito_detalle),
+    outbound_kind: (row.outbound_kind as Movement["outbound_kind"]) ?? null,
+    cliente_nombre:
+      row.cliente_nombre == null ? null : String(row.cliente_nombre),
+    movimiento_comentario:
+      row.movimiento_comentario == null
+        ? null
+        : String(row.movimiento_comentario),
     product: mapProduct({
       ...row,
       id: row.product_id,
@@ -444,6 +458,67 @@ export async function updateShelf(input: {
   );
 }
 
+export async function listProductLocations(
+  productId: string,
+): Promise<ProductLocation[]> {
+  await ensureSeeded();
+
+  const rackRows = await sql<{
+    id: string;
+    rack_name: string;
+    position: number;
+    level: number;
+    quantity: number;
+  }>(
+    `select
+       s.id,
+       r.name as rack_name,
+       s.position,
+       s.level,
+       pi.quantity
+     from pallet_items pi
+     join pallets p on p.id = pi.pallet_id
+     join rack_slots s on s.id = p.slot_id
+     join racks r on r.id = s.rack_id
+     where pi.product_id = $1
+     order by r.name, s.position, s.level`,
+    [productId],
+  );
+
+  const shelfRows = await sql<{
+    id: string;
+    shelf_name: string;
+    level: number;
+    quantity: number;
+  }>(
+    `select
+       si.id,
+       sh.name as shelf_name,
+       si.level,
+       si.quantity
+     from shelf_items si
+     join shelves sh on sh.id = si.shelf_id
+     where si.product_id = $1
+     order by sh.sort_order, sh.name, si.level`,
+    [productId],
+  );
+
+  return [
+    ...rackRows.map((row) => ({
+      id: `rack:${row.id}`,
+      kind: "rack" as const,
+      quantity: Number(row.quantity),
+      label: `${row.rack_name} · P${row.position} · ${levelLabel(Number(row.level))}`,
+    })),
+    ...shelfRows.map((row) => ({
+      id: `shelf:${row.id}`,
+      kind: "shelf" as const,
+      quantity: Number(row.quantity),
+      label: `${row.shelf_name} · Nivel ${row.level}`,
+    })),
+  ];
+}
+
 export async function registerMovement(input: {
   movement_type: "entrada" | "salida";
   product_id: string;
@@ -452,10 +527,20 @@ export async function registerMovement(input: {
   person_role: string;
   notes: string;
   location_label: string;
+  inbound_kind?: string | null;
+  remito_fecha?: string | null;
+  remito_numero?: string | null;
+  remito_detalle?: string | null;
+  outbound_kind?: string | null;
+  cliente_nombre?: string | null;
+  movimiento_comentario?: string | null;
 }): Promise<void> {
   const product = await getProduct(input.product_id);
   if (!product) throw new Error("Producto no encontrado");
   if (input.quantity <= 0) throw new Error("La cantidad debe ser positiva");
+  if (!input.location_label.trim()) {
+    throw new Error("Seleccione una ubicación del producto");
+  }
 
   if (input.movement_type === "salida" && product.stock < input.quantity) {
     throw new Error("Stock insuficiente para la salida");
@@ -473,8 +558,10 @@ export async function registerMovement(input: {
   await sql(
     `insert into movements (
        id, movement_type, product_id, quantity, person_name, person_role,
-       notes, location_label
-     ) values ($1,$2,$3,$4,$5,$6,$7,$8)`,
+       notes, location_label,
+       inbound_kind, remito_fecha, remito_numero, remito_detalle,
+       outbound_kind, cliente_nombre, movimiento_comentario
+     ) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`,
     [
       crypto.randomUUID(),
       input.movement_type,
@@ -484,6 +571,13 @@ export async function registerMovement(input: {
       input.person_role,
       input.notes,
       input.location_label,
+      input.inbound_kind ?? null,
+      input.remito_fecha || null,
+      input.remito_numero ?? null,
+      input.remito_detalle ?? null,
+      input.outbound_kind ?? null,
+      input.cliente_nombre ?? null,
+      input.movimiento_comentario ?? null,
     ],
   );
 }

@@ -74,6 +74,20 @@ export type ShelfItem = {
   quantity: number;
 };
 
+export type InboundKind = "proveedor" | "otro";
+export type OutboundKind =
+  | "ferreteria"
+  | "cliente"
+  | "sucursal"
+  | "consumo_interno";
+
+export type ProductLocation = {
+  id: string;
+  label: string;
+  kind: "rack" | "shelf";
+  quantity: number;
+};
+
 export type Movement = {
   id: string;
   movement_type: MovementType;
@@ -84,6 +98,13 @@ export type Movement = {
   notes: string;
   location_label: string;
   created_at: string;
+  inbound_kind: InboundKind | null;
+  remito_fecha: string | null;
+  remito_numero: string | null;
+  remito_detalle: string | null;
+  outbound_kind: OutboundKind | null;
+  cliente_nombre: string | null;
+  movimiento_comentario: string | null;
 };
 
 export type SlotOccupancy = {
