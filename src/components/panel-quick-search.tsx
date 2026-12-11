@@ -1,6 +1,6 @@
 "use client";
 
-import { useDeferredValue, useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Search, X } from "lucide-react";
 import type { Product } from "@/lib/types";
 import type { SessionUser } from "@/lib/auth";
@@ -10,6 +10,65 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { t } from "@/lib/labels";
 import { ProductMovementForm } from "@/components/product-movement-form";
+
+const RECENT_PRODUCTS_KEY = "deposito.productSearches.v2";
+const LEGACY_SEARCHES_KEY = "deposito.productSearches.v1";
+const RECENT_SEARCH_LIMIT = 10;
+
+type RecentProduct = {
+  productId?: string;
+  query?: string;
+  at: number;
+};
+
+function readRecentProducts(): RecentProduct[] {
+  try {
+    const raw = window.localStorage.getItem(RECENT_PRODUCTS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as RecentProduct[];
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter(
+        (item) =>
+          item != null &&
+          typeof item.productId === "string" &&
+          item.productId.trim() !== "",
+      )
+      .slice(0, RECENT_SEARCH_LIMIT)
+      .map((item) => ({
+        productId: item.productId.trim(),
+        at: Number(item.at) || 0,
+      }));
+  } catch {
+    return [];
+  }
+}
+
+function writeRecentProducts(items: RecentProduct[]) {
+  window.localStorage.setItem(RECENT_PRODUCTS_KEY, JSON.stringify(items));
+}
+
+function migrateLegacyQueries(products: Product[]): RecentProduct[] {
+  try {
+    const raw = window.localStorage.getItem(LEGACY_SEARCHES_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as Array<{ query?: string; at?: number }>;
+    if (!Array.isArray(parsed)) return [];
+    const next: RecentProduct[] = [];
+    for (const item of parsed) {
+      const q = typeof item.query === "string" ? item.query.trim() : "";
+      if (q.length < 2) continue;
+      const matches = products.filter((product) => matchesQuery(product, q));
+      if (matches.length !== 1) continue;
+      if (next.some((entry) => entry.productId === matches[0].id)) continue;
+      next.push({ productId: matches[0].id, at: Number(item.at) || 0 });
+      if (next.length >= RECENT_SEARCH_LIMIT) break;
+    }
+    return next;
+  } catch {
+    return [];
+  }
+}
 
 function matchesQuery(product: Product, query: string): boolean {
   const q = query.trim().toLowerCase();
@@ -29,19 +88,43 @@ function matchesQuery(product: Product, query: string): boolean {
 export function PanelQuickSearch({
   products,
   user,
-  children,
 }: {
   products: Product[];
   user: SessionUser;
-  children: React.ReactNode;
 }) {
   const [query, setQuery] = useState("");
-  const deferredQuery = useDeferredValue(query);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [stockOverrides, setStockOverrides] = useState<Record<string, number>>(
     {},
   );
-  const searching = deferredQuery.trim().length >= 2;
+  const [recent, setRecent] = useState<RecentProduct[]>([]);
+  const trimmedQuery = query.trim();
+  const searching = trimmedQuery.length >= 2;
+
+  useEffect(() => {
+    const current = readRecentProducts();
+    if (current.length > 0) {
+      setRecent(current);
+      return;
+    }
+    if (window.localStorage.getItem(LEGACY_SEARCHES_KEY) == null) return;
+    const migrated = migrateLegacyQueries(products);
+    window.localStorage.removeItem(LEGACY_SEARCHES_KEY);
+    if (migrated.length === 0) return;
+    writeRecentProducts(migrated);
+    setRecent(migrated);
+  }, [products]);
+
+  function rememberProduct(productId: string) {
+    setRecent((prev) => {
+      const next = [
+        { productId, at: Date.now() },
+        ...prev.filter((item) => item.productId !== productId),
+      ].slice(0, RECENT_SEARCH_LIMIT);
+      writeRecentProducts(next);
+      return next;
+    });
+  }
 
   const catalog = useMemo(
     () =>
@@ -53,8 +136,40 @@ export function PanelQuickSearch({
 
   const results = useMemo(() => {
     if (!searching) return [];
-    return catalog.filter((p) => matchesQuery(p, deferredQuery));
-  }, [catalog, deferredQuery, searching]);
+    return catalog.filter((p) => matchesQuery(p, trimmedQuery));
+  }, [catalog, trimmedQuery, searching]);
+
+  const recentProducts = useMemo(() => {
+    const seen = new Set<string>();
+    const items: Product[] = [];
+    for (const item of recent) {
+      const matches = item.productId
+        ? catalog.filter((product) => product.id === item.productId)
+        : item.query
+          ? catalog.filter((product) => matchesQuery(product, item.query))
+          : [];
+      if (matches.length !== 1) continue;
+      const product = matches[0];
+      if (seen.has(product.id)) continue;
+      seen.add(product.id);
+      items.push(product);
+      if (items.length >= RECENT_SEARCH_LIMIT) break;
+    }
+    return items;
+  }, [catalog, recent]);
+
+  function rememberCommittedSearch() {
+    const matches = catalog.filter((product) =>
+      matchesQuery(product, trimmedQuery),
+    );
+    if (matches.length === 1) rememberProduct(matches[0].id);
+  }
+
+  function openProduct(product: Product) {
+    rememberProduct(product.id);
+    setQuery(product.code);
+    setSelectedId(product.id);
+  }
 
   const selected =
     selectedId != null
@@ -99,6 +214,10 @@ export function PanelQuickSearch({
               setQuery(e.target.value);
               setSelectedId(null);
             }}
+            onBlur={rememberCommittedSearch}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") rememberCommittedSearch();
+            }}
             placeholder="Código o texto (mín. 2 caracteres)"
             className="h-11 pl-10"
             aria-label="Buscar productos"
@@ -130,7 +249,7 @@ export function PanelQuickSearch({
             <p className="mt-2 text-sm text-[#5d7479]">
               No hay coincidencias para la palabra{" "}
               <span className="font-medium text-[#1f6f78]">
-                “{deferredQuery.trim()}”
+                “{trimmedQuery}”
               </span>
               .
             </p>
@@ -145,7 +264,7 @@ export function PanelQuickSearch({
                 <li key={product.id}>
                   <button
                     type="button"
-                    onClick={() => setSelectedId(product.id)}
+                    onClick={() => openProduct(product)}
                     className="flex w-full gap-3 rounded-3xl border border-[#d7e4e7] bg-white p-3 text-left transition hover:-translate-y-0.5 hover:border-[#1f6f78]/40 hover:shadow-md"
                   >
                     {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -172,7 +291,52 @@ export function PanelQuickSearch({
           </div>
         )
       ) : (
-        children
+        <section className="space-y-3">
+          <div>
+            <p className="text-xs font-medium uppercase tracking-[0.2em] text-[#1f6f78]">
+              Historial
+            </p>
+            <h2 className="font-heading text-xl text-[#0b1d22]">
+              Búsquedas recientes
+            </h2>
+          </div>
+          {recentProducts.length === 0 ? (
+            <p className="rounded-3xl border border-[#d7e4e7] bg-white p-6 text-sm text-[#5d7479]">
+              Cuando abras un producto desde la búsqueda, queda acá para
+              volver a verlo.
+            </p>
+          ) : (
+            <ul className="grid gap-3 sm:grid-cols-2">
+              {recentProducts.map((product) => (
+                <li key={product.id}>
+                  <button
+                    type="button"
+                    onClick={() => openProduct(product)}
+                    className="flex w-full gap-3 rounded-3xl border border-[#d7e4e7] bg-white p-3 text-left transition hover:-translate-y-0.5 hover:border-[#1f6f78]/40 hover:shadow-md"
+                  >
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img
+                      src={product.photo_url ?? "/placeholder-product.svg"}
+                      alt=""
+                      className="h-16 w-16 rounded-xl object-cover"
+                    />
+                    <span className="min-w-0 flex-1">
+                      <span className="block font-medium text-[#0b1d22]">
+                        {product.description_es}
+                      </span>
+                      <span className="mt-0.5 block text-xs text-[#5d7479]">
+                        {product.code} · {product.brand || "Sin marca"}
+                      </span>
+                      <span className="mt-1 block text-sm text-[#1f6f78]">
+                        Stock: {product.stock}
+                      </span>
+                    </span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
       )}
     </div>
   );
