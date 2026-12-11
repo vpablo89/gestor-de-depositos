@@ -15,17 +15,6 @@ export type SessionUser = {
   readOnly: boolean;
 };
 
-function isPabloVera(name: string, email: string): boolean {
-  const n = name.trim().toLowerCase().replace(/\s+/g, " ");
-  const e = email.trim().toLowerCase();
-  return (
-    n === "pablo vera" ||
-    n.includes("pablo vera") ||
-    e.includes("pablo") && e.includes("vera") ||
-    /^pablo[\s._-]*vera@/i.test(e)
-  );
-}
-
 async function upsertRole(
   sub: string,
   displayName: string,
@@ -40,6 +29,16 @@ async function upsertRole(
            updated_at = now()`,
     [sub, displayName, role],
   );
+}
+
+async function hasRealAdmin(): Promise<boolean> {
+  const rows = await sql<{ identity_sub: string }>(
+    `select identity_sub from app_roles
+     where role in ('administrador', 'propietario')
+       and identity_sub <> 'dev-user'
+     limit 1`,
+  );
+  return rows.length > 0;
 }
 
 export async function getSessionUser(
@@ -63,6 +62,19 @@ export async function getSessionUser(
     };
   }
 
+  // API keys are not warehouse operators.
+  if (identity.kind === "key") {
+    return {
+      sub: identity.sub,
+      name: "Servicio",
+      email: "",
+      role: "lectura",
+      verified: true,
+      simulated: identity.simulated,
+      readOnly: true,
+    };
+  }
+
   const displayName = identity.name || identity.email || "Usuario";
   const email = identity.email || "";
   const rows = await sql<{ role: string; display_name: string }>(
@@ -75,39 +87,38 @@ export async function getSessionUser(
     role = rows[0].role;
   }
 
-  const simulated =
-    "simulated" in identity ? Boolean(identity.simulated) : false;
-
-  // Owner named Pablo Vera always gets administrador.
-  if (isPabloVera(displayName, email)) {
+  // Verified Cursor team admins manage the warehouse as administrador.
+  if (
+    identity.appVisibility === "team" &&
+    identity.teamRole === "admin" &&
+    role !== "administrador" &&
+    role !== "propietario"
+  ) {
     role = "administrador";
     await upsertRole(identity.sub, displayName, role);
-  } else if (simulated && role === "lectura") {
+  } else if (identity.simulated && (role === "lectura" || !rows[0])) {
+    // Local development only: simulated viewer is never used when CURSOR_APP_ID is set.
     role = "administrador";
     await upsertRole(identity.sub, displayName || "Usuario demo", role);
-  } else if (!rows[0]) {
-    // Bootstrap: first real signed-in user becomes admin if none exist yet.
-    const admins = await sql<{ identity_sub: string }>(
-      `select identity_sub from app_roles
-       where role in ('administrador', 'propietario')
-         and identity_sub <> 'dev-user'
-       limit 1`,
-    );
-    if (admins.length === 0) {
-      role = "administrador";
-      await upsertRole(identity.sub, displayName, role);
-    }
+  } else if (
+    identity.appVisibility === "private" &&
+    (role === "lectura" || !rows[0]) &&
+    !(await hasRealAdmin())
+  ) {
+    // Private app bootstrap: first signed-in person (stable verified sub) becomes admin.
+    role = "administrador";
+    await upsertRole(identity.sub, displayName, role);
   }
 
   const name = rows[0]?.display_name || displayName || ROLE_LABELS[role];
 
   return {
     sub: identity.sub,
-    name: isPabloVera(displayName, email) ? displayName : name,
+    name: role === "administrador" ? displayName || name : name,
     email,
     role,
     verified: true,
-    simulated,
+    simulated: identity.simulated,
     readOnly: role === "lectura",
   };
 }
