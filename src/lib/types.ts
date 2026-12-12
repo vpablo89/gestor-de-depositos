@@ -5,7 +5,7 @@ export type AppRole =
   | "operario"
   | "lectura";
 
-export type MovementType = "entrada" | "salida";
+export type MovementType = "entrada" | "salida" | "interno";
 
 export type ShelfKind = "standard" | "aerial";
 
@@ -88,6 +88,15 @@ export type ProductLocation = {
   quantity: number;
 };
 
+export type WarehousePosition = {
+  id: string;
+  kind: "rack" | "shelf" | "playa";
+  group: string;
+  label: string;
+  quantity: number;
+  pickupPriority: number | null;
+};
+
 export type Movement = {
   id: string;
   movement_type: MovementType;
@@ -97,6 +106,8 @@ export type Movement = {
   person_role: string;
   notes: string;
   location_label: string;
+  source_location_label: string | null;
+  dest_location_label: string | null;
   created_at: string;
   inbound_kind: InboundKind | null;
   remito_fecha: string | null;

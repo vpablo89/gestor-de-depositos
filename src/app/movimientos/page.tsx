@@ -62,7 +62,7 @@ async function MovementsContent() {
                           : "bg-[#f0b429] text-[#1a1200]"
                       }
                     >
-                      {m.movement_type}
+                      {m.movement_type === "interno" ? "interno" : m.movement_type}
                     </Badge>
                   </td>
                   <td className="px-4 py-3">

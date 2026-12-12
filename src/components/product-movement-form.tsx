@@ -1,9 +1,11 @@
 "use client";
 
 import { useEffect, useMemo, useState, useTransition } from "react";
-import type { Product, ProductLocation } from "@/lib/types";
+import { createPortal } from "react-dom";
+import type { Product, WarehousePosition } from "@/lib/types";
 import type { SessionUser } from "@/lib/auth";
 import { canWrite, ROLE_LABELS } from "@/lib/roles";
+import { ProductEditorDialog } from "@/components/product-editor-dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -15,24 +17,61 @@ type Operator = {
   role_label: string;
 };
 
+type ToastMessage = {
+  title: string;
+  body: string;
+};
+
+function positiveInt(value: string): number | null {
+  if (!/^\d+$/.test(value.trim())) return null;
+  const parsed = Number(value);
+  if (!Number.isInteger(parsed) || parsed < 1) return null;
+  return parsed;
+}
+
+function countLabel(count: number, singular: string, plural: string) {
+  return `${count} ${count === 1 ? singular : plural}`;
+}
+
+function matchesProduct(product: Product, query: string): boolean {
+  const q = query.trim().toLowerCase();
+  if (q.length < 2) return false;
+  return [product.code, product.description_es, product.brand, product.category]
+    .join(" ")
+    .toLowerCase()
+    .includes(q);
+}
+
 export function ProductMovementForm({
   product,
+  products,
   user,
   onDone,
+  onProductChange,
 }: {
   product: Product;
+  products: Product[];
   user: SessionUser;
   onDone: (stock: number) => void;
+  onProductChange: (product: Product) => void;
 }) {
   const [pending, startTransition] = useTransition();
   const [error, setError] = useState<string | null>(null);
-  const [ok, setOk] = useState<string | null>(null);
+  const [toast, setToast] = useState<ToastMessage | null>(null);
   const [movementType, setMovementType] = useState<"entrada" | "salida">(
     "entrada",
   );
-  const [locations, setLocations] = useState<ProductLocation[]>([]);
-  const [locationsLoading, setLocationsLoading] = useState(true);
-  const [locationLabel, setLocationLabel] = useState("");
+  const [inBoxes, setInBoxes] = useState(false);
+  const [boxes, setBoxes] = useState("1");
+  const [perBox, setPerBox] = useState("1");
+  const [totalInput, setTotalInput] = useState("1");
+  const [productQuery, setProductQuery] = useState("");
+  const [editorOpen, setEditorOpen] = useState(false);
+  const [positions, setPositions] = useState<WarehousePosition[]>([]);
+  const [positionsLoading, setPositionsLoading] = useState(true);
+  const [placeKey, setPlaceKey] = useState("");
+  const [locationId, setLocationId] = useState("");
+  const [palletNumber, setPalletNumber] = useState("");
   const [operators, setOperators] = useState<Operator[]>([]);
   const [personSub, setPersonSub] = useState(user.sub ?? "");
   const [inboundKind, setInboundKind] = useState<"proveedor" | "otro">(
@@ -41,20 +80,39 @@ export function ProductMovementForm({
   const [outboundKind, setOutboundKind] = useState<
     "ferreteria" | "cliente" | "sucursal" | "consumo_interno"
   >("ferreteria");
+  const [refreshKey, setRefreshKey] = useState(0);
+
+  const boxCount = positiveInt(boxes);
+  const unitsPerBox = positiveInt(perBox);
+  const total = inBoxes
+    ? boxCount != null && unitsPerBox != null
+      ? boxCount * unitsPerBox
+      : null
+    : positiveInt(totalInput);
+  const productMatches = useMemo(() => {
+    const q = productQuery.trim();
+    if (q.length < 2) return [];
+    return products.filter((item) => matchesProduct(item, q)).slice(0, 8);
+  }, [productQuery, products]);
+
+  useEffect(() => {
+    if (!toast) return;
+    const timer = window.setTimeout(() => setToast(null), 4800);
+    return () => window.clearTimeout(timer);
+  }, [toast]);
 
   useEffect(() => {
     let cancelled = false;
-    setLocationsLoading(true);
-    setLocationLabel("");
+    setPositionsLoading(true);
     Promise.all([
-      fetch(`/api/products/${product.id}/locations`).then((r) => r.json()),
+      fetch(
+        `/api/positions?productId=${encodeURIComponent(product.id)}`,
+      ).then((r) => r.json()),
       fetch("/api/operators").then((r) => r.json()),
     ])
       .then(([locs, ops]) => {
         if (cancelled) return;
-        const locationList = Array.isArray(locs) ? locs : [];
-        setLocations(locationList);
-        if (locationList[0]) setLocationLabel(locationList[0].label);
+        setPositions(Array.isArray(locs) ? locs : []);
         const opList = Array.isArray(ops) ? (ops as Operator[]) : [];
         setOperators(opList);
         if (user.sub && canWrite(user.role)) {
@@ -65,17 +123,99 @@ export function ProductMovementForm({
       })
       .catch(() => {
         if (!cancelled) {
-          setLocations([]);
+          setPositions([]);
           setOperators([]);
         }
       })
       .finally(() => {
-        if (!cancelled) setLocationsLoading(false);
+        if (!cancelled) setPositionsLoading(false);
       });
     return () => {
       cancelled = true;
     };
-  }, [product.id, user.sub, user.role]);
+  }, [product.id, user.sub, user.role, refreshKey]);
+
+  const visiblePositions = useMemo(() => {
+    if (movementType === "salida") {
+      return positions.filter((position) => position.quantity > 0);
+    }
+    return positions;
+  }, [movementType, positions]);
+
+  const places = useMemo(() => {
+    const racks = new Map<string, { key: string; label: string }>();
+    const shelves = new Map<string, { key: string; label: string }>();
+    let hasPlaya = false;
+    for (const position of visiblePositions) {
+      if (position.kind === "playa") {
+        hasPlaya = true;
+        continue;
+      }
+      const bucket = position.kind === "rack" ? racks : shelves;
+      if (!bucket.has(position.group)) {
+        bucket.set(position.group, {
+          key: `${position.kind}:${position.group}`,
+          label: position.group,
+        });
+      }
+    }
+    return {
+      racks: [...racks.values()],
+      shelves: [...shelves.values()],
+      showPlaya: movementType === "entrada" || hasPlaya,
+    };
+  }, [movementType, visiblePositions]);
+
+  const selectedPlace = useMemo(() => {
+    if (placeKey === "playa") {
+      return places.showPlaya
+        ? { key: "playa", kind: "playa" as const, label: "Playa" }
+        : null;
+    }
+    const rack = places.racks.find((place) => place.key === placeKey);
+    if (rack) return { ...rack, kind: "rack" as const };
+    const shelf = places.shelves.find((place) => place.key === placeKey);
+    if (shelf) return { ...shelf, kind: "shelf" as const };
+    return null;
+  }, [placeKey, places]);
+
+  const placePositions = useMemo(() => {
+    if (!selectedPlace || selectedPlace.kind === "playa") return [];
+    return visiblePositions.filter(
+      (position) =>
+        position.kind === selectedPlace.kind &&
+        position.group === selectedPlace.label,
+    );
+  }, [selectedPlace, visiblePositions]);
+
+  const playaPositions = useMemo(
+    () => visiblePositions.filter((position) => position.kind === "playa"),
+    [visiblePositions],
+  );
+
+  useEffect(() => {
+    setPlaceKey((current) => {
+      if (current === "playa") return places.showPlaya ? current : "";
+      if (
+        places.racks.some((place) => place.key === current) ||
+        places.shelves.some((place) => place.key === current)
+      ) {
+        return current;
+      }
+      return "";
+    });
+  }, [places]);
+
+  useEffect(() => {
+    if (!selectedPlace || selectedPlace.kind === "playa") return;
+    setLocationId((current) => {
+      if (placePositions.some((position) => position.id === current)) {
+        return current;
+      }
+      if (movementType === "salida") return placePositions[0]?.id ?? "";
+      return "";
+    });
+  }, [movementType, placePositions, selectedPlace]);
 
   const selectedPerson = useMemo(() => {
     return (
@@ -88,27 +228,60 @@ export function ProductMovementForm({
     );
   }, [operators, personSub, user]);
 
+  const normalizedPallet = palletNumber.trim();
+  const selectedPosition =
+    selectedPlace?.kind === "playa"
+      ? movementType === "salida"
+        ? playaPositions.find(
+            (position) => position.id === `playa:${normalizedPallet}`,
+          )
+        : /^\d{1,12}$/.test(normalizedPallet)
+          ? {
+              id: `playa:${normalizedPallet}`,
+              kind: "playa" as const,
+              group: "Playa",
+              label: `Pallet ${normalizedPallet}`,
+              quantity: 0,
+              pickupPriority: null,
+            }
+          : undefined
+      : placePositions.find((position) => position.id === locationId);
+
   function onSubmit(formData: FormData) {
     startTransition(async () => {
       setError(null);
-      setOk(null);
 
-      if (!locationLabel) {
-        setError("No hay ubicaciones con este producto para seleccionar");
+      if (total == null || total > 1_000_000) {
+        setError(
+          inBoxes
+            ? "Ingresá la cantidad de cajas y la cantidad por caja"
+            : "Ingresá la cantidad total",
+        );
+        return;
+      }
+      if (!selectedPosition) {
+        setError(
+          selectedPlace?.kind === "playa"
+            ? "Ingresá el número de pallet"
+            : movementType === "entrada"
+              ? "Elegí el lugar y después la posición"
+              : "No hay ubicaciones con este producto para seleccionar",
+        );
         return;
       }
 
-      const quantity = Number(formData.get("quantity"));
+      const locationLabel = `${selectedPosition.group} · ${selectedPosition.label}`;
       const res = await fetch("/api/movements", {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
           movement_type: movementType,
           product_id: product.id,
-          quantity,
+          quantity: total,
           person_name: selectedPerson.display_name,
           person_role: selectedPerson.role_label,
           person_sub: selectedPerson.identity_sub,
+          location_id: selectedPosition.id,
           location_label: locationLabel,
           inbound_kind: movementType === "entrada" ? inboundKind : null,
           remito_fecha: formData.get("remito_fecha"),
@@ -126,14 +299,35 @@ export function ProductMovementForm({
       }
       const nextStock =
         movementType === "entrada"
-          ? product.stock + quantity
-          : product.stock - quantity;
+          ? product.stock + total
+          : product.stock - total;
       onDone(nextStock);
-      setOk("Movimiento registrado correctamente");
+      setBoxes("1");
+      setPerBox("1");
+      setTotalInput("1");
+      setInBoxes(false);
+      setRefreshKey((value) => value + 1);
+      const units = countLabel(total, "unidad", "unidades");
+      if (movementType === "entrada") {
+        setToast({
+          title: "Producto agregado",
+          body: `Se ${total === 1 ? "agregó" : "agregaron"} ${units} de ${product.description_es} en ${locationLabel}.`,
+        });
+      } else {
+        setToast({
+          title: "Salida registrada",
+          body: `Se registró la salida de ${units} de ${product.description_es} desde ${locationLabel}.`,
+        });
+      }
     });
   }
 
+  const destinationReady =
+    !positionsLoading &&
+    (movementType === "salida" ? visiblePositions.length > 0 : positions.length > 0);
+
   return (
+    <>
     <form
       action={onSubmit}
       className="space-y-4 rounded-3xl border border-[#d7e4e7] bg-white p-5"
@@ -141,12 +335,67 @@ export function ProductMovementForm({
       <h3 className="font-heading text-xl text-[#0b1d22]">
         Registrar movimiento
       </h3>
-      <p className="text-sm text-[#5d7479]">
-        Producto fijo:{" "}
-        <span className="font-medium text-[#0b1d22]">
-          {product.code} · {product.description_es}
-        </span>
-      </p>
+      <div className="space-y-2">
+        <div className="flex items-end justify-between gap-3">
+          <Label htmlFor="panel_product_search">Producto</Label>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => setEditorOpen(true)}
+          >
+            Nuevo producto
+          </Button>
+        </div>
+        <Input
+          id="panel_product_search"
+          value={productQuery}
+          onChange={(event) => setProductQuery(event.target.value)}
+          placeholder="Buscar por código, nombre, marca o rubro"
+        />
+        {productQuery.trim().length >= 2 ? (
+          productMatches.length === 0 ? (
+            <p className="text-sm text-[#5d7479]">
+              No hay coincidencias. Si es un producto nuevo, usá el botón de
+              arriba.
+            </p>
+          ) : (
+            <ul className="overflow-hidden rounded-xl border border-[#d7e4e7]">
+              {productMatches.map((item) => (
+                <li key={item.id}>
+                  <button
+                    type="button"
+                    className="flex w-full items-center justify-between gap-3 px-3 py-2 text-left text-sm hover:bg-[#f7fbfc]"
+                    onClick={() => {
+                      onProductChange(item);
+                      setProductQuery("");
+                    }}
+                  >
+                    <span className="min-w-0">
+                      <span className="block font-medium text-[#0b1d22]">
+                        {item.description_es}
+                      </span>
+                      <span className="block text-xs text-[#5d7479]">
+                        {item.code} · {item.brand || "Sin marca"} ·{" "}
+                        {item.category || "Sin rubro"}
+                      </span>
+                    </span>
+                    <span className="shrink-0 text-xs text-[#1f6f78]">
+                      Stock {item.stock}
+                    </span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )
+        ) : null}
+        <p className="text-sm text-[#5d7479]">
+          Seleccionado:{" "}
+          <span className="font-medium text-[#0b1d22]">
+            {product.code} · {product.description_es}
+          </span>
+        </p>
+      </div>
 
       <div className="grid gap-4 sm:grid-cols-2">
         <div className="space-y-1.5">
@@ -159,23 +408,11 @@ export function ProductMovementForm({
             onChange={(e) => {
               setMovementType(e.target.value === "salida" ? "salida" : "entrada");
               setError(null);
-              setOk(null);
             }}
           >
             <option value="entrada">Entrada</option>
             <option value="salida">Salida</option>
           </select>
-        </div>
-        <div className="space-y-1.5">
-          <Label htmlFor="panel_quantity">Cantidad</Label>
-          <Input
-            id="panel_quantity"
-            name="quantity"
-            type="number"
-            min={1}
-            defaultValue={1}
-            required
-          />
         </div>
 
         <div className="space-y-1.5">
@@ -206,28 +443,209 @@ export function ProductMovementForm({
           ) : null}
         </div>
 
+        <div className="space-y-3 sm:col-span-2">
+          <label className="flex items-center gap-2 text-sm text-[#0b1d22]">
+            <input
+              type="checkbox"
+              checked={inBoxes}
+              onChange={(event) => setInBoxes(event.target.checked)}
+              className="size-4 accent-[#1f6f78]"
+            />
+            Viene en cajas
+          </label>
+          <div className="grid gap-3 sm:grid-cols-3">
+            <div className="space-y-1.5">
+              <Label htmlFor="panel_boxes">Cantidad de cajas</Label>
+              <Input
+                id="panel_boxes"
+                name="boxes"
+                type="number"
+                min={1}
+                step={1}
+                inputMode="numeric"
+                value={boxes}
+                onChange={(e) => setBoxes(e.target.value)}
+                disabled={!inBoxes}
+                required={inBoxes}
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="panel_per_box">Cantidad por caja</Label>
+              <Input
+                id="panel_per_box"
+                name="per_box"
+                type="number"
+                min={1}
+                step={1}
+                inputMode="numeric"
+                value={perBox}
+                onChange={(e) => setPerBox(e.target.value)}
+                disabled={!inBoxes}
+                required={inBoxes}
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="panel_quantity_total">Cantidad total</Label>
+              {inBoxes ? (
+                <div
+                  id="panel_quantity_total"
+                  className="flex h-8 items-center rounded-lg border border-[#d7e4e7] bg-[#f7fbfc] px-2.5 text-sm font-medium text-[#0b1d22]"
+                >
+                  {total == null
+                    ? "—"
+                    : countLabel(total, "unidad", "unidades")}
+                </div>
+              ) : (
+                <Input
+                  id="panel_quantity_total"
+                  name="quantity"
+                  type="number"
+                  min={1}
+                  step={1}
+                  inputMode="numeric"
+                  value={totalInput}
+                  onChange={(event) => setTotalInput(event.target.value)}
+                  required
+                />
+              )}
+            </div>
+          </div>
+          <p className="text-xs text-[#5d7479]">
+            {inBoxes
+              ? boxCount != null && unitsPerBox != null
+                ? `${countLabel(boxCount, "caja", "cajas")} × ${unitsPerBox} u. = ${countLabel(boxCount * unitsPerBox, "unidad", "unidades")}`
+                : "Completá cajas y unidades por caja para ver la cantidad total."
+              : "Si no viene en cajas, ingresá la cantidad total de unidades."}
+          </p>
+        </div>
+
         <div className="space-y-1.5">
-          <Label htmlFor="panel_location">Ubicación</Label>
+          <Label htmlFor="panel_place">
+            {movementType === "entrada" ? "Destino" : "Ubicación"}
+          </Label>
           <select
-            id="panel_location"
+            id="panel_place"
             className="h-9 w-full rounded-lg border border-input bg-transparent px-3 text-sm"
-            value={locationLabel}
-            onChange={(e) => setLocationLabel(e.target.value)}
+            value={placeKey}
+            onChange={(event) => {
+              setPlaceKey(event.target.value);
+              setLocationId("");
+              setPalletNumber("");
+            }}
             required
-            disabled={locationsLoading || locations.length === 0}
+            disabled={positionsLoading || !destinationReady}
           >
-            {locationsLoading ? (
-              <option value="">Cargando ubicaciones…</option>
-            ) : locations.length === 0 ? (
-              <option value="">Sin posiciones con este producto</option>
+            {positionsLoading ? (
+              <option value="">Cargando lugares…</option>
+            ) : movementType === "salida" &&
+              places.racks.length === 0 &&
+              places.shelves.length === 0 &&
+              !places.showPlaya ? (
+              <option value="">Sin lugares con este producto</option>
             ) : (
-              locations.map((loc) => (
-                <option key={loc.id} value={loc.label}>
-                  {loc.label} ({loc.quantity} u.)
+              <>
+                <option value="">
+                  Elegí un rack, una estantería o playa
                 </option>
-              ))
+                {places.racks.length > 0 ? (
+                  <optgroup label="Racks">
+                    {places.racks.map((place) => (
+                      <option key={place.key} value={place.key}>
+                        {place.label}
+                      </option>
+                    ))}
+                  </optgroup>
+                ) : null}
+                {places.shelves.length > 0 ? (
+                  <optgroup label="Estanterías">
+                    {places.shelves.map((place) => (
+                      <option key={place.key} value={place.key}>
+                        {place.label}
+                      </option>
+                    ))}
+                  </optgroup>
+                ) : null}
+                {places.showPlaya ? (
+                  <option value="playa">Playa (sin lugar asignado)</option>
+                ) : null}
+              </>
             )}
           </select>
+        </div>
+
+        <div className="space-y-1.5">
+          {selectedPlace?.kind === "playa" ? (
+            <>
+              <Label htmlFor="panel_pallet">Número de pallet</Label>
+              {movementType === "salida" ? (
+                <select
+                  id="panel_pallet"
+                  className="h-9 w-full rounded-lg border border-input bg-transparent px-3 text-sm"
+                  value={normalizedPallet}
+                  onChange={(event) => setPalletNumber(event.target.value)}
+                  required
+                >
+                  <option value="">Elegí el pallet</option>
+                  {playaPositions.map((position) => (
+                    <option
+                      key={position.id}
+                      value={position.id.slice("playa:".length)}
+                    >
+                      {position.label} ({position.quantity} u.)
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <Input
+                  id="panel_pallet"
+                  inputMode="numeric"
+                  value={palletNumber}
+                  placeholder="Ej: 14"
+                  onChange={(event) =>
+                    setPalletNumber(event.target.value.replace(/\D/g, ""))
+                  }
+                  required
+                />
+              )}
+            </>
+          ) : (
+            <>
+              <Label htmlFor="panel_location">Posición</Label>
+              <select
+                id="panel_location"
+                className="h-9 w-full rounded-lg border border-input bg-transparent px-3 text-sm"
+                value={locationId}
+                onChange={(event) => setLocationId(event.target.value)}
+                required
+                disabled={!selectedPlace || placePositions.length === 0}
+              >
+                {!selectedPlace ? (
+                  <option value="">Primero elegí el lugar</option>
+                ) : (
+                  <>
+                    {movementType === "entrada" ? (
+                      <option value="">Elegí la posición</option>
+                    ) : null}
+                    {placePositions.map((position) => (
+                      <option key={position.id} value={position.id}>
+                        {position.label}
+                        {position.quantity > 0
+                          ? ` (${position.quantity} u.)`
+                          : ""}
+                      </option>
+                    ))}
+                  </>
+                )}
+              </select>
+            </>
+          )}
+          <p className="text-xs text-[#5d7479]">
+            {selectedPlace?.kind === "playa"
+              ? "La playa no tiene lugar asignado. Indicá el número de pallet."
+              : movementType === "entrada"
+                ? "Después elegís la posición de ese rack o estantería."
+                : "Solo se listan las posiciones que tienen este producto."}
+          </p>
         </div>
       </div>
 
@@ -331,14 +749,47 @@ export function ProductMovementForm({
       )}
 
       {error ? <p className="text-sm text-[#c45c26]">{error}</p> : null}
-      {ok ? <p className="text-sm text-[#1f6f78]">{ok}</p> : null}
       <Button
         type="submit"
-        disabled={pending || locations.length === 0}
+        disabled={pending || total == null || !selectedPosition}
         className="bg-[#1f6f78] text-white hover:bg-[#18585f]"
       >
         {pending ? "Guardando…" : "Registrar movimiento"}
       </Button>
+      {toast
+        ? createPortal(
+            <div
+              role="status"
+              aria-live="polite"
+              className="fixed right-4 bottom-4 z-[80] w-[min(24rem,calc(100vw-2rem))] rounded-2xl border border-[#c5ddd9] bg-white p-4 shadow-[0_16px_40px_rgba(11,29,34,0.18)]"
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <p className="text-sm font-medium text-[#0b1d22]">
+                    {toast.title}
+                  </p>
+                  <p className="mt-1 text-sm text-[#3d565b]">{toast.body}</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setToast(null)}
+                  className="text-lg leading-none text-[#5d7479]"
+                  aria-label="Cerrar aviso"
+                >
+                  ×
+                </button>
+              </div>
+            </div>,
+            document.body,
+          )
+        : null}
     </form>
+    <ProductEditorDialog
+      open={editorOpen}
+      product={null}
+      onOpenChange={setEditorOpen}
+      onSaved={onProductChange}
+    />
+    </>
   );
 }

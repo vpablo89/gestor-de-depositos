@@ -9,7 +9,41 @@ import type {
   Rack,
   Shelf,
   SlotOccupancy,
+  WarehousePosition,
 } from "@/lib/types";
+
+let warehouseSchemaReady: Promise<void> | null = null;
+
+export function ensureWarehouseSchema(): Promise<void> {
+  warehouseSchemaReady ??= (async () => {
+    await sql(
+      "alter table pallet_items add column if not exists pickup_priority integer",
+    );
+    await sql(
+      "alter table shelf_items add column if not exists pickup_priority integer",
+    );
+    await sql(
+      "alter table playa_items add column if not exists pickup_priority integer",
+    );
+    await sql(
+      "alter table movements add column if not exists source_location_label text",
+    );
+    await sql(
+      "alter table movements add column if not exists dest_location_label text",
+    );
+    await sql(
+      "alter table movements drop constraint if exists movements_movement_type_check",
+    );
+    await sql(
+      `alter table movements add constraint movements_movement_type_check
+       check (movement_type in ('entrada', 'salida', 'interno'))`,
+    );
+  })().catch((error: unknown) => {
+    warehouseSchemaReady = null;
+    throw error;
+  });
+  return warehouseSchemaReady;
+}
 
 function asIso(value: unknown): string {
   if (value instanceof Date) return value.toISOString();
@@ -200,6 +234,7 @@ export async function listMovements(limit = 100): Promise<
   Array<Movement & { product: Product }>
 > {
   await ensureSeeded();
+  await ensureWarehouseSchema();
   const rows = await sql<Record<string, unknown>>(
     `select m.*, pr.code, pr.description_es, pr.description_en, pr.brand, pr.category,
             pr.weight_kg, pr.width_cm, pr.height_cm, pr.depth_cm, pr.stock,
@@ -210,34 +245,7 @@ export async function listMovements(limit = 100): Promise<
      limit $1`,
     [limit],
   );
-  return rows.map((row) => ({
-    id: String(row.id),
-    movement_type: row.movement_type as Movement["movement_type"],
-    product_id: String(row.product_id),
-    quantity: Number(row.quantity),
-    person_name: String(row.person_name),
-    person_role: String(row.person_role),
-    notes: String(row.notes ?? ""),
-    location_label: String(row.location_label ?? ""),
-    created_at: asIso(row.created_at),
-    inbound_kind: (row.inbound_kind as Movement["inbound_kind"]) ?? null,
-    remito_fecha: asDateOnly(row.remito_fecha),
-    remito_numero: row.remito_numero == null ? null : String(row.remito_numero),
-    remito_detalle:
-      row.remito_detalle == null ? null : String(row.remito_detalle),
-    outbound_kind: (row.outbound_kind as Movement["outbound_kind"]) ?? null,
-    cliente_nombre:
-      row.cliente_nombre == null ? null : String(row.cliente_nombre),
-    movimiento_comentario:
-      row.movimiento_comentario == null
-        ? null
-        : String(row.movimiento_comentario),
-    product: mapProduct({
-      ...row,
-      id: row.product_id,
-      created_at: row.product_created_at,
-    }),
-  }));
+  return rows.map(mapMovementRow);
 }
 
 export async function getDashboardStats() {
@@ -406,6 +414,21 @@ export async function createProduct(input: {
   photo_url: string | null;
   physical_details: string;
 }): Promise<Product> {
+  await ensureSeeded();
+  const code = input.code.trim();
+  const descriptionEs = input.description_es.trim();
+  const brand = input.brand.trim();
+  const category = input.category.trim();
+  if (!code) throw new Error("Ingresá el código del producto");
+  if (!descriptionEs) throw new Error("Ingresá el nombre del producto");
+  if (!brand) throw new Error("Ingresá la marca");
+  if (!category) throw new Error("Ingresá el rubro");
+  const duplicate = await sql<{ id: string }>(
+    "select id from products where lower(code) = lower($1)",
+    [code],
+  );
+  if (duplicate[0]) throw new Error("Ya existe un producto con ese código");
+
   const id = crypto.randomUUID();
   await sql(
     `insert into products (
@@ -415,11 +438,11 @@ export async function createProduct(input: {
      ) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
     [
       id,
-      input.code,
-      input.description_es,
-      input.description_en,
-      input.brand,
-      input.category,
+      code,
+      descriptionEs,
+      input.description_en.trim() || descriptionEs,
+      brand,
+      category,
       input.weight_kg,
       input.width_cm,
       input.height_cm,
@@ -432,6 +455,75 @@ export async function createProduct(input: {
   );
   const product = await getProduct(id);
   if (!product) throw new Error("No se pudo crear el producto");
+  return product;
+}
+
+export async function updateProduct(
+  id: string,
+  input: {
+    code: string;
+    description_es: string;
+    description_en: string;
+    brand: string;
+    category: string;
+    weight_kg: number | null;
+    width_cm: number | null;
+    height_cm: number | null;
+    depth_cm: number | null;
+    expiry_date: string | null;
+    photo_url: string | null;
+    physical_details: string;
+  },
+): Promise<Product> {
+  const current = await getProduct(id);
+  if (!current) throw new Error("Producto no encontrado");
+  const code = input.code.trim();
+  const descriptionEs = input.description_es.trim();
+  const brand = input.brand.trim();
+  const category = input.category.trim();
+  if (!code) throw new Error("Ingresá el código del producto");
+  if (!descriptionEs) throw new Error("Ingresá el nombre del producto");
+  if (!brand) throw new Error("Ingresá la marca");
+  if (!category) throw new Error("Ingresá el rubro");
+  const duplicate = await sql<{ id: string }>(
+    "select id from products where lower(code) = lower($1) and id <> $2",
+    [code, id],
+  );
+  if (duplicate[0]) throw new Error("Ya existe un producto con ese código");
+
+  await sql(
+    `update products set
+       code = $2,
+       description_es = $3,
+       description_en = $4,
+       brand = $5,
+       category = $6,
+       weight_kg = $7,
+       width_cm = $8,
+       height_cm = $9,
+       depth_cm = $10,
+       expiry_date = $11,
+       photo_url = $12,
+       physical_details = $13
+     where id = $1`,
+    [
+      id,
+      code,
+      descriptionEs,
+      input.description_en.trim() || descriptionEs,
+      brand,
+      category,
+      input.weight_kg,
+      input.width_cm,
+      input.height_cm,
+      input.depth_cm,
+      input.expiry_date,
+      input.photo_url,
+      input.physical_details,
+    ],
+  );
+  const product = await getProduct(id);
+  if (!product) throw new Error("No se pudo actualizar el producto");
   return product;
 }
 
@@ -519,6 +611,485 @@ export async function listProductLocations(
   ];
 }
 
+export async function listMovementPage(input: {
+  type: "todos" | "entrada" | "salida" | "interno";
+  page: number;
+  pageSize: number;
+}): Promise<{
+  items: Array<Movement & { product: Product }>;
+  total: number;
+  page: number;
+  pageSize: number;
+}> {
+  await ensureSeeded();
+  await ensureWarehouseSchema();
+  const pageSize = input.pageSize;
+  const where =
+    input.type === "todos" ? "" : "where m.movement_type = $1";
+  const countParams = input.type === "todos" ? [] : [input.type];
+  const [countRow] = await sql<{ total: number }>(
+    `select count(*)::int as total
+     from movements m
+     ${where}`,
+    countParams,
+  );
+  const total = countRow?.total ?? 0;
+  const pages = Math.max(1, Math.ceil(total / pageSize));
+  const page = Math.min(Math.max(1, input.page), pages);
+  const offset = (page - 1) * pageSize;
+  const rows = await sql<Record<string, unknown>>(
+    `select m.*, pr.code, pr.description_es, pr.description_en, pr.brand, pr.category,
+            pr.weight_kg, pr.width_cm, pr.height_cm, pr.depth_cm, pr.stock,
+            pr.expiry_date, pr.photo_url, pr.physical_details, pr.created_at as product_created_at
+     from movements m
+     join products pr on pr.id = m.product_id
+     ${where}
+     order by m.created_at desc
+     limit $${countParams.length + 1} offset $${countParams.length + 2}`,
+    [...countParams, pageSize, offset],
+  );
+  return {
+    items: rows.map(mapMovementRow),
+    total,
+    page,
+    pageSize,
+  };
+}
+
+function mapMovementRow(row: Record<string, unknown>): Movement & { product: Product } {
+  return {
+    id: String(row.id),
+    movement_type: row.movement_type as Movement["movement_type"],
+    product_id: String(row.product_id),
+    quantity: Number(row.quantity),
+    person_name: String(row.person_name),
+    person_role: String(row.person_role),
+    notes: String(row.notes ?? ""),
+    location_label: String(row.location_label ?? ""),
+    source_location_label:
+      row.source_location_label == null
+        ? null
+        : String(row.source_location_label),
+    dest_location_label:
+      row.dest_location_label == null
+        ? null
+        : String(row.dest_location_label),
+    created_at: asIso(row.created_at),
+    inbound_kind: (row.inbound_kind as Movement["inbound_kind"]) ?? null,
+    remito_fecha: asDateOnly(row.remito_fecha),
+    remito_numero: row.remito_numero == null ? null : String(row.remito_numero),
+    remito_detalle:
+      row.remito_detalle == null ? null : String(row.remito_detalle),
+    outbound_kind: (row.outbound_kind as Movement["outbound_kind"]) ?? null,
+    cliente_nombre:
+      row.cliente_nombre == null ? null : String(row.cliente_nombre),
+    movimiento_comentario:
+      row.movimiento_comentario == null
+        ? null
+        : String(row.movimiento_comentario),
+    product: mapProduct({
+      ...row,
+      id: row.product_id,
+      created_at: row.product_created_at,
+    }),
+  };
+}
+
+export async function listWarehousePositions(
+  productId: string,
+): Promise<WarehousePosition[]> {
+  await ensureSeeded();
+  await ensureWarehouseSchema();
+
+  const rackRows = await sql<{
+    slot_id: string;
+    rack_name: string;
+    position: number;
+    level: number;
+    quantity: number;
+    pickup_priority: number | null;
+  }>(
+    `select
+       s.id as slot_id,
+       r.name as rack_name,
+       s.position,
+       s.level,
+       coalesce(pi.quantity, 0)::int as quantity,
+       pi.pickup_priority
+     from rack_slots s
+     join racks r on r.id = s.rack_id
+     left join pallets p on p.slot_id = s.id
+     left join pallet_items pi
+       on pi.pallet_id = p.id and pi.product_id = $1
+     order by r.name, s.position, s.level`,
+    [productId],
+  );
+
+  const shelves = await sql<{
+    id: string;
+    name: string;
+    levels: number;
+  }>(
+    "select id, name, levels from shelves order by sort_order, name",
+  );
+  const shelfQty = await sql<{
+    shelf_id: string;
+    level: number;
+    quantity: number;
+    pickup_priority: number | null;
+  }>(
+    "select shelf_id, level, quantity, pickup_priority from shelf_items where product_id = $1",
+    [productId],
+  );
+  const qtyByShelfLevel = new Map(
+    shelfQty.map((row) => [
+      `${row.shelf_id}:${Number(row.level)}`,
+      {
+        quantity: Number(row.quantity),
+        pickupPriority:
+          row.pickup_priority == null ? null : Number(row.pickup_priority),
+      },
+    ]),
+  );
+
+  const shelfPositions: WarehousePosition[] = shelves.flatMap((shelf) =>
+    Array.from({ length: Number(shelf.levels) }, (_, index) => {
+      const level = index + 1;
+      const stored = qtyByShelfLevel.get(`${shelf.id}:${level}`);
+      return {
+        id: `shelf:${shelf.id}:${level}`,
+        kind: "shelf" as const,
+        group: String(shelf.name),
+        label: `Nivel ${level}`,
+        quantity: stored?.quantity ?? 0,
+        pickupPriority: stored?.pickupPriority ?? null,
+      };
+    }),
+  );
+
+  const playaRows = await sql<{
+    pallet_number: string;
+    quantity: number;
+    pickup_priority: number | null;
+  }>(
+    `select pallet_number, quantity, pickup_priority
+     from playa_items
+     where product_id = $1
+     order by pallet_number`,
+    [productId],
+  );
+
+  return [
+    ...rackRows.map((row) => ({
+      id: `rack:${row.slot_id}`,
+      kind: "rack" as const,
+      group: String(row.rack_name),
+      label: `P${row.position} · ${levelLabel(Number(row.level))}`,
+      quantity: Number(row.quantity),
+      pickupPriority:
+        row.pickup_priority == null ? null : Number(row.pickup_priority),
+    })),
+    ...shelfPositions,
+    ...playaRows.map((row) => ({
+      id: `playa:${row.pallet_number}`,
+      kind: "playa" as const,
+      group: "Playa",
+      label: `Pallet ${row.pallet_number}`,
+      quantity: Number(row.quantity),
+      pickupPriority:
+        row.pickup_priority == null ? null : Number(row.pickup_priority),
+    })),
+  ];
+}
+
+async function adjustPositionStock(
+  productId: string,
+  position: WarehousePosition,
+  delta: number,
+): Promise<void> {
+  if (position.kind === "rack") {
+    const slotId = position.id.slice("rack:".length);
+    const slots = await sql<{ id: string }>(
+      "select id from rack_slots where id = $1",
+      [slotId],
+    );
+    if (!slots[0]) throw new Error("La posición del rack no existe");
+
+    const pallets = await sql<{ id: string }>(
+      "select id from pallets where slot_id = $1",
+      [slotId],
+    );
+    let palletId = pallets[0]?.id;
+    if (!palletId) {
+      if (delta <= 0) {
+        throw new Error("Esa posición del rack no tiene este producto");
+      }
+      palletId = crypto.randomUUID();
+      await sql(
+        "insert into pallets (id, slot_id, label) values ($1, $2, $3)",
+        [palletId, slotId, `${position.group} ${position.label}`],
+      );
+    }
+
+    const items = await sql<{ id: string; quantity: number }>(
+      "select id, quantity from pallet_items where pallet_id = $1 and product_id = $2",
+      [palletId, productId],
+    );
+    const current = items[0] ? Number(items[0].quantity) : 0;
+    const next = current + delta;
+    if (next < 0) {
+      throw new Error("No hay suficiente cantidad en esa ubicación");
+    }
+    if (!items[0]) {
+      await sql(
+        "insert into pallet_items (id, pallet_id, product_id, quantity) values ($1, $2, $3, $4)",
+        [crypto.randomUUID(), palletId, productId, next],
+      );
+      return;
+    }
+    if (next === 0) {
+      await sql("delete from pallet_items where id = $1", [items[0].id]);
+      await sql(
+        `delete from pallets
+         where id = $1
+           and not exists (
+             select 1 from pallet_items where pallet_id = pallets.id
+           )`,
+        [palletId],
+      );
+      return;
+    }
+    await sql("update pallet_items set quantity = $2 where id = $1", [
+      items[0].id,
+      next,
+    ]);
+    return;
+  }
+
+  if (position.kind === "playa") {
+    const palletNumber = position.id.slice("playa:".length).trim();
+    if (!/^\d{1,12}$/.test(palletNumber)) {
+      throw new Error("Ingresá el número de pallet");
+    }
+    const items = await sql<{ id: string; quantity: number }>(
+      `select id, quantity from playa_items
+       where pallet_number = $1 and product_id = $2`,
+      [palletNumber, productId],
+    );
+    const current = items[0] ? Number(items[0].quantity) : 0;
+    const next = current + delta;
+    if (next < 0) {
+      throw new Error("No hay suficiente cantidad en ese pallet de playa");
+    }
+    if (!items[0]) {
+      if (next === 0) return;
+      await sql(
+        `insert into playa_items (id, pallet_number, product_id, quantity)
+         values ($1, $2, $3, $4)`,
+        [crypto.randomUUID(), palletNumber, productId, next],
+      );
+      return;
+    }
+    if (next === 0) {
+      await sql("delete from playa_items where id = $1", [items[0].id]);
+      return;
+    }
+    await sql("update playa_items set quantity = $2 where id = $1", [
+      items[0].id,
+      next,
+    ]);
+    return;
+  }
+
+  const match = /^shelf:(.+):(\d+)$/.exec(position.id);
+  if (!match) throw new Error("La posición de estantería no es válida");
+  const shelfId = match[1];
+  const level = Number(match[2]);
+  const shelves = await sql<{ id: string; levels: number }>(
+    "select id, levels from shelves where id = $1",
+    [shelfId],
+  );
+  if (!shelves[0] || level < 1 || level > Number(shelves[0].levels)) {
+    throw new Error("La posición de estantería no existe");
+  }
+
+  const items = await sql<{ id: string; quantity: number }>(
+    `select id, quantity from shelf_items
+     where shelf_id = $1 and level = $2 and product_id = $3`,
+    [shelfId, level, productId],
+  );
+  const current = items[0] ? Number(items[0].quantity) : 0;
+  const next = current + delta;
+  if (next < 0) {
+    throw new Error("No hay suficiente cantidad en esa ubicación");
+  }
+  if (!items[0]) {
+    if (next === 0) return;
+    await sql(
+      `insert into shelf_items (id, shelf_id, level, product_id, quantity)
+       values ($1, $2, $3, $4, $5)`,
+      [crypto.randomUUID(), shelfId, level, productId, next],
+    );
+    return;
+  }
+  if (next === 0) {
+    await sql("delete from shelf_items where id = $1", [items[0].id]);
+    return;
+  }
+  await sql("update shelf_items set quantity = $2 where id = $1", [
+    items[0].id,
+    next,
+  ]);
+}
+
+function placeLabel(position: WarehousePosition): string {
+  return `${position.group} · ${position.label}`;
+}
+
+async function writePickupPriority(
+  productId: string,
+  locationId: string,
+  priority: number,
+): Promise<void> {
+  if (locationId.startsWith("rack:")) {
+    const slotId = locationId.slice("rack:".length);
+    const updated = await sql<{ id: string }>(
+      `update pallet_items
+       set pickup_priority = $3
+       where product_id = $1
+         and pallet_id = (select id from pallets where slot_id = $2)
+       returning id`,
+      [productId, slotId, priority],
+    );
+    if (!updated[0]) throw new Error("Ese lugar del rack no tiene el producto");
+    return;
+  }
+  if (locationId.startsWith("playa:")) {
+    const palletNumber = locationId.slice("playa:".length);
+    const updated = await sql<{ id: string }>(
+      `update playa_items
+       set pickup_priority = $3
+       where product_id = $1 and pallet_number = $2
+       returning id`,
+      [productId, palletNumber, priority],
+    );
+    if (!updated[0]) throw new Error("Ese pallet de playa no tiene el producto");
+    return;
+  }
+  const match = /^shelf:(.+):(\d+)$/.exec(locationId);
+  if (!match) throw new Error("El lugar indicado no existe");
+  const updated = await sql<{ id: string }>(
+    `update shelf_items
+     set pickup_priority = $4
+     where product_id = $1 and shelf_id = $2 and level = $3
+     returning id`,
+    [productId, match[1], Number(match[2]), priority],
+  );
+  if (!updated[0]) throw new Error("Ese nivel de estantería no tiene el producto");
+}
+
+export async function setPickupPriorities(
+  productId: string,
+  priorities: Array<{ locationId: string; priority: number }>,
+): Promise<WarehousePosition[]> {
+  await ensureWarehouseSchema();
+  const occupied = (await listWarehousePositions(productId)).filter(
+    (position) => position.quantity > 0,
+  );
+  if (occupied.length < 2) {
+    throw new Error(
+      "La prioridad se asigna cuando el producto está en más de un lugar",
+    );
+  }
+  if (priorities.length !== occupied.length) {
+    throw new Error("Asigná un número a cada lugar del producto");
+  }
+  const occupiedIds = new Set(occupied.map((position) => position.id));
+  const numbers = new Set<number>();
+  for (const item of priorities) {
+    if (!occupiedIds.has(item.locationId)) {
+      throw new Error("Hay un lugar que no corresponde a este producto");
+    }
+    if (!Number.isInteger(item.priority) || item.priority < 1) {
+      throw new Error("Usá números enteros desde 1");
+    }
+    numbers.add(item.priority);
+  }
+  if (numbers.size !== priorities.length) {
+    throw new Error("Cada lugar tiene que tener un número distinto");
+  }
+  const expected = occupied.map((_, index) => index + 1).join(",");
+  const actual = [...numbers].sort((a, b) => a - b).join(",");
+  if (actual !== expected) {
+    throw new Error("Los números tienen que ir del 1 en adelante, sin saltear");
+  }
+  for (const item of priorities) {
+    await writePickupPriority(productId, item.locationId, item.priority);
+  }
+  return listWarehousePositions(productId);
+}
+
+export async function registerInternalMovement(input: {
+  product_id: string;
+  quantity: number;
+  person_name: string;
+  person_role: string;
+  from_location_id: string;
+  to_location_id: string;
+}): Promise<void> {
+  await ensureWarehouseSchema();
+  const product = await getProduct(input.product_id);
+  if (!product) throw new Error("Producto no encontrado");
+  if (!Number.isInteger(input.quantity) || input.quantity <= 0) {
+    throw new Error("La cantidad debe ser positiva");
+  }
+  if (input.from_location_id === input.to_location_id) {
+    throw new Error("El origen y el destino tienen que ser distintos");
+  }
+  const listed = await listWarehousePositions(input.product_id);
+  const from = listed.find((item) => item.id === input.from_location_id);
+  if (!from || from.quantity < input.quantity) {
+    throw new Error("No hay suficiente cantidad en el lugar de origen");
+  }
+  const palletNumber = input.to_location_id.startsWith("playa:")
+    ? input.to_location_id.slice("playa:".length).trim()
+    : "";
+  const to =
+    listed.find((item) => item.id === input.to_location_id) ??
+    (palletNumber
+      ? {
+          id: `playa:${palletNumber}`,
+          kind: "playa" as const,
+          group: "Playa",
+          label: `Pallet ${palletNumber}`,
+          quantity: 0,
+          pickupPriority: null,
+        }
+      : undefined);
+  if (!to) throw new Error("El destino no existe");
+  await adjustPositionStock(input.product_id, from, -input.quantity);
+  await adjustPositionStock(input.product_id, to, input.quantity);
+  const sourceLabel = placeLabel(from);
+  const destLabel = placeLabel(to);
+  await sql(
+    `insert into movements (
+       id, movement_type, product_id, quantity, person_name, person_role,
+       notes, location_label, source_location_label, dest_location_label
+     ) values ($1,'interno',$2,$3,$4,$5,$6,$7,$8,$9)`,
+    [
+      crypto.randomUUID(),
+      input.product_id,
+      input.quantity,
+      input.person_name,
+      input.person_role,
+      "Movimiento interno",
+      `${sourceLabel} → ${destLabel}`,
+      sourceLabel,
+      destLabel,
+    ],
+  );
+}
+
 export async function registerMovement(input: {
   movement_type: "entrada" | "salida";
   product_id: string;
@@ -527,6 +1098,7 @@ export async function registerMovement(input: {
   person_role: string;
   notes: string;
   location_label: string;
+  location_id?: string | null;
   inbound_kind?: string | null;
   remito_fecha?: string | null;
   remito_numero?: string | null;
@@ -535,15 +1107,50 @@ export async function registerMovement(input: {
   cliente_nombre?: string | null;
   movimiento_comentario?: string | null;
 }): Promise<void> {
+  await ensureWarehouseSchema();
   const product = await getProduct(input.product_id);
   if (!product) throw new Error("Producto no encontrado");
-  if (input.quantity <= 0) throw new Error("La cantidad debe ser positiva");
-  if (!input.location_label.trim()) {
-    throw new Error("Seleccione una ubicación del producto");
+  if (!Number.isInteger(input.quantity) || input.quantity <= 0) {
+    throw new Error("La cantidad debe ser positiva");
   }
 
   if (input.movement_type === "salida" && product.stock < input.quantity) {
     throw new Error("Stock insuficiente para la salida");
+  }
+
+  let locationLabel = input.location_label.trim();
+  const locationId = input.location_id?.trim() ?? "";
+  if (locationId) {
+    const listed = await listWarehousePositions(input.product_id);
+    const palletNumber = locationId.startsWith("playa:")
+      ? locationId.slice("playa:".length).trim()
+      : "";
+    const position =
+      listed.find((item) => item.id === locationId) ??
+      (palletNumber
+        ? {
+            id: `playa:${palletNumber}`,
+            kind: "playa" as const,
+            group: "Playa",
+            label: `Pallet ${palletNumber}`,
+            quantity: 0,
+            pickupPriority: null,
+          }
+        : undefined);
+    if (!position) throw new Error("La posición seleccionada no existe");
+    if (
+      input.movement_type === "salida" &&
+      position.quantity < input.quantity
+    ) {
+      throw new Error("No hay suficiente cantidad en esa ubicación");
+    }
+    const delta =
+      input.movement_type === "entrada" ? input.quantity : -input.quantity;
+    await adjustPositionStock(input.product_id, position, delta);
+    locationLabel = `${position.group} · ${position.label}`;
+  }
+  if (!locationLabel) {
+    throw new Error("Seleccione una ubicación del producto");
   }
 
   const nextStock =
@@ -570,7 +1177,7 @@ export async function registerMovement(input: {
       input.person_name,
       input.person_role,
       input.notes,
-      input.location_label,
+      locationLabel,
       input.inbound_kind ?? null,
       input.remito_fecha || null,
       input.remito_numero ?? null,

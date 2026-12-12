@@ -1,9 +1,32 @@
 import { assertSameOriginMutation } from "@/lib/csrf";
 import { getSessionUser } from "@/lib/auth";
 import { canWrite, ROLE_LABELS, isAppRole } from "@/lib/roles";
-import { listMovements, listRoles, registerMovement } from "@/lib/warehouse";
+import {
+  listMovementPage,
+  listMovements,
+  listRoles,
+  registerInternalMovement,
+  registerMovement,
+} from "@/lib/warehouse";
 
-export async function GET() {
+export async function GET(request: Request) {
+  const params = new URL(request.url).searchParams;
+  if (params.has("page")) {
+    const type = params.get("type");
+    const movementType =
+      type === "entrada" || type === "salida" || type === "interno"
+        ? type
+        : "todos";
+    const page = Number(params.get("page") ?? "1");
+    const result = await listMovementPage({
+      type: movementType,
+      page: Number.isFinite(page) ? page : 1,
+      pageSize: 15,
+    });
+    return Response.json(result, {
+      headers: { "cache-control": "private, no-store" },
+    });
+  }
   const movements = await listMovements(150);
   return Response.json(movements, {
     headers: { "cache-control": "private, no-store" },
@@ -20,6 +43,27 @@ export async function POST(request: Request) {
   }
 
   const body = (await request.json()) as Record<string, unknown>;
+  if (body.movement_type === "interno") {
+    let personName = String(body.person_name ?? "").trim() || user.name;
+    let personRole = String(body.person_role ?? "").trim() || ROLE_LABELS[user.role];
+    try {
+      await registerInternalMovement({
+        product_id: String(body.product_id ?? ""),
+        quantity: Number(body.quantity ?? 0),
+        person_name: personName,
+        person_role: personRole,
+        from_location_id: String(body.from_location_id ?? ""),
+        to_location_id: String(body.to_location_id ?? ""),
+      });
+      return Response.json({ ok: true }, { status: 201 });
+    } catch (error) {
+      return Response.json(
+        { error: error instanceof Error ? error.message : "Error al registrar" },
+        { status: 400 },
+      );
+    }
+  }
+
   const movementType = body.movement_type === "salida" ? "salida" : "entrada";
 
   let personName = String(body.person_name ?? "").trim();
@@ -100,6 +144,7 @@ export async function POST(request: Request) {
       person_role: personRole,
       notes: detailParts.filter(Boolean).join(" · "),
       location_label: String(body.location_label ?? "").trim(),
+      location_id: String(body.location_id ?? "").trim() || null,
       inbound_kind: movementType === "entrada" ? inboundKind : null,
       remito_fecha:
         movementType === "entrada" && inboundKind === "proveedor"

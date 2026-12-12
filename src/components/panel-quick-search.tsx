@@ -9,7 +9,20 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { t } from "@/lib/labels";
+import { ProductEditorDialog } from "@/components/product-editor-dialog";
 import { ProductMovementForm } from "@/components/product-movement-form";
+import { MovementHistory } from "@/components/movement-history";
+import { RegisterOperationForm } from "@/components/register-operation-form";
+import { WithdrawProduct } from "@/components/withdraw-product";
+
+type QuickMode = "stock" | "retirar" | "registro" | "historial";
+
+const QUICK_MODES: Array<{ id: QuickMode; label: string }> = [
+  { id: "stock", label: "Consultar stock" },
+  { id: "retirar", label: "Retirar producto/s" },
+  { id: "registro", label: "Registrar entradas / movimientos internos" },
+  { id: "historial", label: "Ver historial de movimientos" },
+];
 
 const RECENT_PRODUCTS_KEY = "deposito.productSearches.v2";
 const LEGACY_SEARCHES_KEY = "deposito.productSearches.v1";
@@ -36,7 +49,7 @@ function readRecentProducts(): RecentProduct[] {
       )
       .slice(0, RECENT_SEARCH_LIMIT)
       .map((item) => ({
-        productId: item.productId.trim(),
+        productId: item.productId?.trim() ?? "",
         at: Number(item.at) || 0,
       }));
   } catch {
@@ -97,9 +110,15 @@ export function PanelQuickSearch({
   const [stockOverrides, setStockOverrides] = useState<Record<string, number>>(
     {},
   );
+  const [savedProducts, setSavedProducts] = useState<Record<string, Product>>(
+    {},
+  );
   const [recent, setRecent] = useState<RecentProduct[]>([]);
+  const [mode, setMode] = useState<QuickMode>("stock");
+  const [includeZeroStock, setIncludeZeroStock] = useState(false);
   const trimmedQuery = query.trim();
   const searching = trimmedQuery.length >= 2;
+  const usesSearch = mode === "stock" || mode === "retirar";
 
   useEffect(() => {
     const current = readRecentProducts();
@@ -126,37 +145,49 @@ export function PanelQuickSearch({
     });
   }
 
-  const catalog = useMemo(
-    () =>
-      products.map((p) =>
-        stockOverrides[p.id] != null ? { ...p, stock: stockOverrides[p.id] } : p,
-      ),
-    [products, stockOverrides],
-  );
+  const catalog = useMemo(() => {
+    const byId = new Map(products.map((product) => [product.id, product]));
+    for (const product of Object.values(savedProducts)) {
+      byId.set(product.id, product);
+    }
+    return [...byId.values()].map((product) =>
+      stockOverrides[product.id] != null
+        ? { ...product, stock: stockOverrides[product.id] }
+        : product,
+    );
+  }, [products, savedProducts, stockOverrides]);
 
   const results = useMemo(() => {
     if (!searching) return [];
-    return catalog.filter((p) => matchesQuery(p, trimmedQuery));
-  }, [catalog, trimmedQuery, searching]);
+    return catalog.filter((product) => {
+      if (!matchesQuery(product, trimmedQuery)) return false;
+      if (mode === "retirar" || (mode === "stock" && !includeZeroStock)) {
+        return product.stock > 0;
+      }
+      return true;
+    });
+  }, [catalog, includeZeroStock, mode, searching, trimmedQuery]);
 
   const recentProducts = useMemo(() => {
     const seen = new Set<string>();
     const items: Product[] = [];
     for (const item of recent) {
+      const legacyQuery = item.query ?? "";
       const matches = item.productId
         ? catalog.filter((product) => product.id === item.productId)
-        : item.query
-          ? catalog.filter((product) => matchesQuery(product, item.query))
+        : legacyQuery
+          ? catalog.filter((product) => matchesQuery(product, legacyQuery))
           : [];
       if (matches.length !== 1) continue;
       const product = matches[0];
       if (seen.has(product.id)) continue;
+      if (!includeZeroStock && product.stock <= 0) continue;
       seen.add(product.id);
       items.push(product);
       if (items.length >= RECENT_SEARCH_LIMIT) break;
     }
     return items;
-  }, [catalog, recent]);
+  }, [catalog, includeZeroStock, recent]);
 
   function rememberCommittedSearch() {
     const matches = catalog.filter((product) =>
@@ -181,6 +212,12 @@ export function PanelQuickSearch({
     setSelectedId(null);
   }
 
+  function changeMode(next: QuickMode) {
+    setMode(next);
+    setQuery("");
+    setSelectedId(null);
+  }
+
   return (
     <div className="space-y-6">
       <section className="rounded-3xl border border-[#d7e4e7] bg-white/95 p-4 shadow-[0_12px_40px_rgba(11,29,34,0.06)] sm:p-5">
@@ -190,10 +227,10 @@ export function PanelQuickSearch({
               Menú rápido
             </p>
             <h2 className="font-heading text-xl text-[#0b1d22]">
-              Buscar productos
+              {QUICK_MODES.find((item) => item.id === mode)?.label}
             </h2>
           </div>
-          {searching || selected ? (
+          {usesSearch && (searching || selected) ? (
             <Button
               type="button"
               variant="ghost"
@@ -206,6 +243,57 @@ export function PanelQuickSearch({
             </Button>
           ) : null}
         </div>
+        <fieldset className="mb-4 flex flex-wrap gap-2">
+          <legend className="sr-only">Acción del menú rápido</legend>
+          {QUICK_MODES.map((item) => (
+            <label
+              key={item.id}
+              className={`cursor-pointer rounded-full px-3 py-1.5 text-sm ${
+                mode === item.id
+                  ? "bg-[#f0b429] font-medium text-[#1a1200]"
+                  : "bg-[#eef6f7] text-[#0b1d22]"
+              }`}
+            >
+              <input
+                type="radio"
+                name="quick-mode"
+                className="sr-only"
+                checked={mode === item.id}
+                onChange={() => changeMode(item.id)}
+              />
+              {item.label}
+            </label>
+          ))}
+        </fieldset>
+        {mode === "stock" ? (
+          <fieldset className="mb-4">
+            <legend className="mb-2 text-sm text-[#5d7479]">
+              Ver resultados con stock en 0
+            </legend>
+            <div className="flex flex-wrap gap-4 text-sm text-[#0b1d22]">
+              <label className="inline-flex items-center gap-2">
+                <input
+                  type="radio"
+                  name="zero-stock"
+                  checked={!includeZeroStock}
+                  onChange={() => setIncludeZeroStock(false)}
+                />
+                No
+              </label>
+              <label className="inline-flex items-center gap-2">
+                <input
+                  type="radio"
+                  name="zero-stock"
+                  checked={includeZeroStock}
+                  onChange={() => setIncludeZeroStock(true)}
+                />
+                Sí
+              </label>
+            </div>
+          </fieldset>
+        ) : null}
+        {usesSearch ? (
+        <>
         <div className="relative">
           <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-[#7a9095]" />
           <Input
@@ -225,21 +313,50 @@ export function PanelQuickSearch({
         </div>
         {!searching ? (
           <p className="mt-2 text-sm text-[#5d7479]">
-            Escribí al menos 2 caracteres para buscar por código, nombre, marca
-            o categoría.
+            {mode === "retirar"
+              ? "Solo aparecen productos con stock mayor a 0."
+              : "Escribí al menos 2 caracteres para buscar por código, nombre, marca o categoría."}
           </p>
+        ) : null}
+        </>
         ) : null}
       </section>
 
-      {searching ? (
-        selected ? (
-          <ProductSearchDetail
+      {mode === "registro" ? (
+        <RegisterOperationForm
+          products={catalog}
+          user={user}
+          onStockChange={(productId, stock) =>
+            setStockOverrides((prev) => ({ ...prev, [productId]: stock }))
+          }
+        />
+      ) : mode === "historial" ? (
+        <MovementHistory />
+      ) : searching ? (
+        selected && mode === "retirar" ? (
+          <WithdrawProduct
             product={selected}
             user={user}
             onBack={() => setSelectedId(null)}
             onStockUpdated={(stock) =>
               setStockOverrides((prev) => ({ ...prev, [selected.id]: stock }))
             }
+          />
+        ) : selected ? (
+          <ProductSearchDetail
+            product={selected}
+            products={catalog}
+            user={user}
+            allowMovement={false}
+            onBack={() => setSelectedId(null)}
+            onStockUpdated={(stock) =>
+              setStockOverrides((prev) => ({ ...prev, [selected.id]: stock }))
+            }
+            onProductChange={(next) => {
+              setSavedProducts((prev) => ({ ...prev, [next.id]: next }));
+              setSelectedId(next.id);
+              rememberProduct(next.id);
+            }}
           />
         ) : results.length === 0 ? (
           <div className="rounded-3xl border border-[#d7e4e7] bg-white p-8 text-center">
@@ -290,7 +407,7 @@ export function PanelQuickSearch({
             </ul>
           </div>
         )
-      ) : (
+      ) : mode === "stock" ? (
         <section className="space-y-3">
           <div>
             <p className="text-xs font-medium uppercase tracking-[0.2em] text-[#1f6f78]">
@@ -337,6 +454,10 @@ export function PanelQuickSearch({
             </ul>
           )}
         </section>
+      ) : (
+        <p className="rounded-3xl border border-[#d7e4e7] bg-white p-6 text-sm text-[#5d7479]">
+          Buscá un producto con stock para ver en qué lugar está y retirarlo.
+        </p>
       )}
     </div>
   );
@@ -344,15 +465,22 @@ export function PanelQuickSearch({
 
 function ProductSearchDetail({
   product,
+  products,
   user,
+  allowMovement = true,
   onBack,
   onStockUpdated,
+  onProductChange,
 }: {
   product: Product;
+  products: Product[];
   user: SessionUser;
+  allowMovement?: boolean;
   onBack: () => void;
   onStockUpdated: (stock: number) => void;
+  onProductChange: (product: Product) => void;
 }) {
+  const [editOpen, setEditOpen] = useState(false);
   const dims = [product.width_cm, product.height_cm, product.depth_cm]
     .filter((v) => v != null)
     .join(" × ");
@@ -429,26 +557,44 @@ function ProductSearchDetail({
             </dl>
             <p className="text-sm text-[#5d7479]">
               <span className="font-medium text-[#1f6f78]">
-                {t("physical")}:{" "}
+                Descripción gráfica:{" "}
               </span>
-              {product.physical_details || "Sin detalles"}
+              {product.physical_details || "Sin descripción gráfica"}
             </p>
+            {canWrite(user.role) ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setEditOpen(true)}
+              >
+                Editar ficha
+              </Button>
+            ) : null}
           </div>
         </div>
       </article>
+      <ProductEditorDialog
+        open={editOpen}
+        product={product}
+        onOpenChange={setEditOpen}
+        onSaved={onProductChange}
+      />
 
-      {canWrite(user.role) ? (
+      {allowMovement && canWrite(user.role) ? (
         <ProductMovementForm
           product={product}
+          products={products}
           user={user}
           onDone={onStockUpdated}
+          onProductChange={onProductChange}
         />
-      ) : (
+      ) : allowMovement ? (
         <div className="rounded-3xl border border-[#d7e4e7] bg-[#f7fbfc] p-5 text-sm text-[#5d7479]">
           Tu rol ({ROLE_LABELS[user.role]}) es de solo lectura: podés ver el
           producto, pero no registrar entradas ni salidas.
         </div>
-      )}
+      ) : null}
     </div>
   );
 }
