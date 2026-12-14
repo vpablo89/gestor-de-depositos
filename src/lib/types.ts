@@ -9,13 +9,22 @@ export type MovementType = "entrada" | "salida" | "interno";
 
 export type ShelfKind = "standard" | "aerial";
 
+export type ProductPresentation = "caja" | "bolsa" | "lata" | "balde" | "bidon";
+
+export type PresentationUnit = "unidades" | "kg" | "litros";
+
 export type Product = {
   id: string;
   code: string;
+  numeric_code: string;
   description_es: string;
   description_en: string;
+  detail: string;
   brand: string;
   category: string;
+  presentation: ProductPresentation | null;
+  content_unit: PresentationUnit | null;
+  content_amount: number | null;
   weight_kg: number | null;
   width_cm: number | null;
   height_cm: number | null;

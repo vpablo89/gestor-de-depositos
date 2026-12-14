@@ -9,6 +9,12 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { t } from "@/lib/labels";
+import {
+  matchesProductSearch,
+  PRODUCT_SEARCH_HINT,
+  PRODUCT_SEARCH_PLACEHOLDER,
+  productSearchReady,
+} from "@/lib/product-search";
 import { ProductEditorDialog } from "@/components/product-editor-dialog";
 import { ProductMovementForm } from "@/components/product-movement-form";
 import { MovementHistory } from "@/components/movement-history";
@@ -84,18 +90,7 @@ function migrateLegacyQueries(products: Product[]): RecentProduct[] {
 }
 
 function matchesQuery(product: Product, query: string): boolean {
-  const q = query.trim().toLowerCase();
-  if (q.length < 2) return false;
-  return [
-    product.code,
-    product.description_es,
-    product.description_en,
-    product.brand,
-    product.category,
-  ]
-    .join(" ")
-    .toLowerCase()
-    .includes(q);
+  return matchesProductSearch(product, query);
 }
 
 export function PanelQuickSearch({
@@ -117,7 +112,7 @@ export function PanelQuickSearch({
   const [mode, setMode] = useState<QuickMode>("stock");
   const [includeZeroStock, setIncludeZeroStock] = useState(false);
   const trimmedQuery = query.trim();
-  const searching = trimmedQuery.length >= 2;
+  const searching = productSearchReady(trimmedQuery);
   const usesSearch = mode === "stock" || mode === "retirar";
 
   useEffect(() => {
@@ -198,7 +193,7 @@ export function PanelQuickSearch({
 
   function openProduct(product: Product) {
     rememberProduct(product.id);
-    setQuery(product.code);
+    setQuery(product.numeric_code || product.code);
     setSelectedId(product.id);
   }
 
@@ -306,7 +301,7 @@ export function PanelQuickSearch({
             onKeyDown={(e) => {
               if (e.key === "Enter") rememberCommittedSearch();
             }}
-            placeholder="Código o texto (mín. 2 caracteres)"
+            placeholder={PRODUCT_SEARCH_PLACEHOLDER}
             className="h-11 pl-10"
             aria-label="Buscar productos"
           />
@@ -315,7 +310,7 @@ export function PanelQuickSearch({
           <p className="mt-2 text-sm text-[#5d7479]">
             {mode === "retirar"
               ? "Solo aparecen productos con stock mayor a 0."
-              : "Escribí al menos 2 caracteres para buscar por código, nombre, marca o categoría."}
+              : PRODUCT_SEARCH_HINT}
           </p>
         ) : null}
         </>
@@ -328,6 +323,9 @@ export function PanelQuickSearch({
           user={user}
           onStockChange={(productId, stock) =>
             setStockOverrides((prev) => ({ ...prev, [productId]: stock }))
+          }
+          onProductCreated={(product) =>
+            setSavedProducts((prev) => ({ ...prev, [product.id]: product }))
           }
         />
       ) : mode === "historial" ? (
@@ -376,35 +374,7 @@ export function PanelQuickSearch({
             <p className="text-sm text-[#5d7479]">
               {results.length} resultado{results.length === 1 ? "" : "s"}
             </p>
-            <ul className="grid gap-3 sm:grid-cols-2">
-              {results.map((product) => (
-                <li key={product.id}>
-                  <button
-                    type="button"
-                    onClick={() => openProduct(product)}
-                    className="flex w-full gap-3 rounded-3xl border border-[#d7e4e7] bg-white p-3 text-left transition hover:-translate-y-0.5 hover:border-[#1f6f78]/40 hover:shadow-md"
-                  >
-                    {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img
-                      src={product.photo_url ?? "/placeholder-product.svg"}
-                      alt=""
-                      className="h-16 w-16 rounded-xl object-cover"
-                    />
-                    <span className="min-w-0 flex-1">
-                      <span className="block font-medium text-[#0b1d22]">
-                        {product.description_es}
-                      </span>
-                      <span className="mt-0.5 block text-xs text-[#5d7479]">
-                        {product.code} · {product.brand || "Sin marca"}
-                      </span>
-                      <span className="mt-1 block text-sm text-[#1f6f78]">
-                        Stock: {product.stock}
-                      </span>
-                    </span>
-                  </button>
-                </li>
-              ))}
-            </ul>
+            <ProductResultList products={results} onOpen={openProduct} />
           </div>
         )
       ) : mode === "stock" ? (
@@ -423,35 +393,7 @@ export function PanelQuickSearch({
               volver a verlo.
             </p>
           ) : (
-            <ul className="grid gap-3 sm:grid-cols-2">
-              {recentProducts.map((product) => (
-                <li key={product.id}>
-                  <button
-                    type="button"
-                    onClick={() => openProduct(product)}
-                    className="flex w-full gap-3 rounded-3xl border border-[#d7e4e7] bg-white p-3 text-left transition hover:-translate-y-0.5 hover:border-[#1f6f78]/40 hover:shadow-md"
-                  >
-                    {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img
-                      src={product.photo_url ?? "/placeholder-product.svg"}
-                      alt=""
-                      className="h-16 w-16 rounded-xl object-cover"
-                    />
-                    <span className="min-w-0 flex-1">
-                      <span className="block font-medium text-[#0b1d22]">
-                        {product.description_es}
-                      </span>
-                      <span className="mt-0.5 block text-xs text-[#5d7479]">
-                        {product.code} · {product.brand || "Sin marca"}
-                      </span>
-                      <span className="mt-1 block text-sm text-[#1f6f78]">
-                        Stock: {product.stock}
-                      </span>
-                    </span>
-                  </button>
-                </li>
-              ))}
-            </ul>
+            <ProductResultList products={recentProducts} onOpen={openProduct} />
           )}
         </section>
       ) : (
@@ -460,6 +402,58 @@ export function PanelQuickSearch({
         </p>
       )}
     </div>
+  );
+}
+
+function stockTone(stock: number) {
+  return stock > 0 ? "text-[#1b7f3a]" : "text-[#c62828]";
+}
+
+function ProductResultList({
+  products,
+  onOpen,
+}: {
+  products: Product[];
+  onOpen: (product: Product) => void;
+}) {
+  return (
+    <ul className="overflow-hidden rounded-3xl border border-[#d7e4e7] bg-white">
+      {products.map((product) => {
+        const stock = Math.max(0, product.stock);
+        return (
+          <li
+            key={product.id}
+            className="border-b border-[#e4eef0] last:border-b-0"
+          >
+            <button
+              type="button"
+              onClick={() => onOpen(product)}
+              className="flex w-full items-center justify-between gap-4 px-4 py-3 text-left transition hover:bg-[#f7fbfc]"
+            >
+              <span className="min-w-0">
+                <span className="block font-medium text-[#0b1d22]">
+                  {product.description_es}
+                </span>
+                <span className="mt-0.5 block text-sm text-[#5d7479]">
+                  {product.numeric_code} · {product.brand || "Sin marca"}
+                  {product.category ? ` · ${product.category}` : ""}
+                </span>
+              </span>
+              <span className="shrink-0 text-right">
+                <span className="block text-xs uppercase tracking-wide text-[#5d7479]">
+                  Stock
+                </span>
+                <span
+                  className={`font-heading text-2xl leading-none ${stockTone(stock)}`}
+                >
+                  {stock}
+                </span>
+              </span>
+            </button>
+          </li>
+        );
+      })}
+    </ul>
   );
 }
 
@@ -506,7 +500,9 @@ function ProductSearchDetail({
           <div className="space-y-4 p-5 sm:p-6">
             <div className="flex flex-wrap items-start justify-between gap-2">
               <div>
-                <Badge className="bg-[#0b1d22] text-white">{product.code}</Badge>
+                <Badge className="bg-[#0b1d22] text-white">
+                  {product.numeric_code}
+                </Badge>
                 <h3 className="mt-2 font-heading text-2xl text-[#0b1d22]">
                   {product.description_es}
                 </h3>
@@ -518,12 +514,18 @@ function ProductSearchDetail({
                 <p className="text-xs uppercase tracking-wide text-[#5d7479]">
                   {t("stock")}
                 </p>
-                <p className="font-heading text-3xl text-[#1f6f78]">
-                  {product.stock}
+                <p
+                  className={`font-heading text-3xl ${stockTone(product.stock)}`}
+                >
+                  {Math.max(0, product.stock)}
                 </p>
               </div>
             </div>
             <dl className="grid grid-cols-2 gap-3 text-sm sm:grid-cols-3">
+              <div>
+                <dt className="text-[#7a9095]">Código de catálogo</dt>
+                <dd className="font-medium text-[#0b1d22]">{product.code}</dd>
+              </div>
               <div>
                 <dt className="text-[#7a9095]">{t("brand")}</dt>
                 <dd className="font-medium text-[#0b1d22]">

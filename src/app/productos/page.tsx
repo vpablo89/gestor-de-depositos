@@ -1,7 +1,7 @@
 import { Suspense } from "react";
 import { connection } from "next/server";
 import { PageFrame } from "@/components/page-frame";
-import { ProductCard } from "@/components/product-card";
+import { CatalogSearch } from "@/components/catalog-search";
 import { ProductCreateForm } from "@/components/product-create-form";
 import { getSessionUser } from "@/lib/auth";
 import { listProducts } from "@/lib/warehouse";
@@ -15,7 +15,7 @@ async function ProductsContent({
   const params = await searchParams;
   const lang = params.lang === "en" ? "en" : "es";
   const [products, user] = await Promise.all([
-    listProducts(params.q ?? ""),
+    listProducts(),
     getSessionUser(),
   ]);
 
@@ -34,34 +34,11 @@ async function ProductsContent({
         </p>
       </header>
 
-      <form className="flex flex-col gap-3 sm:flex-row">
-        <input
-          name="q"
-          defaultValue={params.q ?? ""}
-          placeholder="Buscar por código, marca o descripción"
-          className="h-10 flex-1 rounded-xl border border-[#d7e4e7] bg-white px-3 text-sm"
-        />
-        <select
-          name="lang"
-          defaultValue={lang}
-          className="h-10 rounded-xl border border-[#d7e4e7] bg-white px-3 text-sm"
-        >
-          <option value="es">Etiquetas en español</option>
-          <option value="en">Labels in English</option>
-        </select>
-        <button
-          type="submit"
-          className="h-10 rounded-xl bg-[#1f6f78] px-4 text-sm font-medium text-white"
-        >
-          Filtrar
-        </button>
-      </form>
-
-      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
-        {products.map((product) => (
-          <ProductCard key={product.id} product={product} lang={lang} />
-        ))}
-      </div>
+      <CatalogSearch
+        products={products}
+        initialQuery={params.q ?? ""}
+        lang={lang}
+      />
 
       <ProductCreateForm user={user} />
     </div>

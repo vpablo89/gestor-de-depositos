@@ -1,5 +1,16 @@
 import { sql } from "@/lib/db";
 import { levelLabel } from "@/lib/labels";
+import {
+  ensureNumericCodes,
+  nextNumericCode,
+  normalizeNumericCode,
+} from "@/lib/product-codes";
+import { matchesProductSearch, productSearchReady } from "@/lib/product-search";
+import {
+  isPresentationUnit,
+  isProductPresentation,
+  presentationDetails,
+} from "@/lib/presentation";
 import { ensureSeeded } from "@/lib/seed";
 import type {
   MetricsSummary,
@@ -38,6 +49,18 @@ export function ensureWarehouseSchema(): Promise<void> {
       `alter table movements add constraint movements_movement_type_check
        check (movement_type in ('entrada', 'salida', 'interno'))`,
     );
+    await sql(
+      "alter table products add column if not exists detail text not null default ''",
+    );
+    await sql(
+      "alter table products add column if not exists presentation text",
+    );
+    await sql(
+      "alter table products add column if not exists content_unit text",
+    );
+    await sql(
+      "alter table products add column if not exists content_amount double precision",
+    );
   })().catch((error: unknown) => {
     warehouseSchemaReady = null;
     throw error;
@@ -62,15 +85,23 @@ function mapProduct(row: Record<string, unknown>): Product {
   return {
     id: String(row.id),
     code: String(row.code),
+    numeric_code: String(row.numeric_code ?? ""),
     description_es: String(row.description_es),
     description_en: String(row.description_en),
+    detail: String(row.detail ?? ""),
     brand: String(row.brand ?? ""),
     category: String(row.category ?? ""),
+    presentation: isProductPresentation(row.presentation)
+      ? row.presentation
+      : null,
+    content_unit: isPresentationUnit(row.content_unit) ? row.content_unit : null,
+    content_amount:
+      row.content_amount == null ? null : Number(row.content_amount),
     weight_kg: row.weight_kg == null ? null : Number(row.weight_kg),
     width_cm: row.width_cm == null ? null : Number(row.width_cm),
     height_cm: row.height_cm == null ? null : Number(row.height_cm),
     depth_cm: row.depth_cm == null ? null : Number(row.depth_cm),
-    stock: Number(row.stock ?? 0),
+    stock: Math.max(0, Number(row.stock ?? 0)),
     expiry_date: asDateOnly(row.expiry_date),
     photo_url: row.photo_url == null ? null : String(row.photo_url),
     physical_details: String(row.physical_details ?? ""),
@@ -80,29 +111,20 @@ function mapProduct(row: Record<string, unknown>): Product {
 
 export async function listProducts(search = ""): Promise<Product[]> {
   await ensureSeeded();
+  await ensureNumericCodes();
+  await ensureWarehouseSchema();
   const q = search.trim();
-  if (!q) {
-    const rows = await sql<Record<string, unknown>>(
-      "select * from products order by code",
-    );
-    return rows.map(mapProduct);
-  }
-  const like = `%${q}%`;
   const rows = await sql<Record<string, unknown>>(
-    `select * from products
-     where code ilike $1
-        or description_es ilike $1
-        or description_en ilike $1
-        or brand ilike $1
-        or category ilike $1
-     order by code`,
-    [like],
+    "select * from products order by numeric_code, code",
   );
-  return rows.map(mapProduct);
+  const products = rows.map(mapProduct);
+  if (!productSearchReady(q)) return products;
+  return products.filter((product) => matchesProductSearch(product, q));
 }
 
 export async function getProduct(id: string): Promise<Product | null> {
   await ensureSeeded();
+  await ensureNumericCodes();
   const rows = await sql<Record<string, unknown>>(
     "select * from products where id = $1",
     [id],
@@ -140,7 +162,7 @@ export async function getRackOccupancy(rackId: string): Promise<SlotOccupancy[]>
 
   const items = await sql<Record<string, unknown>>(
     `select pi.id, pi.pallet_id, pi.product_id, pi.quantity,
-            pr.code, pr.description_es, pr.description_en, pr.brand, pr.category,
+            pr.code, pr.numeric_code, pr.description_es, pr.description_en, pr.brand, pr.category,
             pr.weight_kg, pr.width_cm, pr.height_cm, pr.depth_cm, pr.stock,
             pr.expiry_date, pr.photo_url, pr.physical_details, pr.created_at
      from pallet_items pi
@@ -196,7 +218,7 @@ export async function listShelves(): Promise<
   );
   const items = await sql<Record<string, unknown>>(
     `select si.id, si.shelf_id, si.level, si.quantity, si.product_id,
-            pr.code, pr.description_es, pr.description_en, pr.brand, pr.category,
+            pr.code, pr.numeric_code, pr.description_es, pr.description_en, pr.brand, pr.category,
             pr.weight_kg, pr.width_cm, pr.height_cm, pr.depth_cm, pr.stock,
             pr.expiry_date, pr.photo_url, pr.physical_details, pr.created_at
      from shelf_items si
@@ -236,7 +258,7 @@ export async function listMovements(limit = 100): Promise<
   await ensureSeeded();
   await ensureWarehouseSchema();
   const rows = await sql<Record<string, unknown>>(
-    `select m.*, pr.code, pr.description_es, pr.description_en, pr.brand, pr.category,
+    `select m.*, pr.code, pr.numeric_code, pr.description_es, pr.description_en, pr.brand, pr.category,
             pr.weight_kg, pr.width_cm, pr.height_cm, pr.depth_cm, pr.stock,
             pr.expiry_date, pr.photo_url, pr.physical_details, pr.created_at as product_created_at
      from movements m
@@ -401,8 +423,14 @@ export async function getMetrics(
 
 export async function createProduct(input: {
   code: string;
+  numeric_code?: string;
   description_es: string;
   description_en: string;
+  detail?: string;
+  presentation?: Product["presentation"];
+  content_unit?: unknown;
+  content_amount?: unknown;
+  quick?: boolean;
   brand: string;
   category: string;
   weight_kg: number | null;
@@ -415,39 +443,77 @@ export async function createProduct(input: {
   physical_details: string;
 }): Promise<Product> {
   await ensureSeeded();
-  const code = input.code.trim();
+  await ensureNumericCodes();
+  await ensureWarehouseSchema();
+  const requestedNumeric = (input.numeric_code ?? "").trim();
+  const numericCode = requestedNumeric
+    ? normalizeNumericCode(requestedNumeric)
+    : await nextNumericCode();
+  const code = input.code.trim() || (input.quick && numericCode ? `REG-${numericCode}` : "");
   const descriptionEs = input.description_es.trim();
+  const detail = (input.detail ?? "").trim();
+  const presentation = input.presentation ?? null;
   const brand = input.brand.trim();
   const category = input.category.trim();
+  const stock = Number(input.stock);
   if (!code) throw new Error("Ingresá el código del producto");
+  if (!numericCode) {
+    throw new Error("El código numérico tiene que tener 5 dígitos");
+  }
   if (!descriptionEs) throw new Error("Ingresá el nombre del producto");
-  if (!brand) throw new Error("Ingresá la marca");
+  if (input.quick && !detail) throw new Error("Ingresá la descripción");
+  if (input.quick && !presentation) {
+    throw new Error("Elegí si viene en caja, bolsa, lata, balde o bidón");
+  }
+  const packing = input.quick
+    ? presentationDetails(
+        presentation,
+        input.content_unit,
+        input.content_amount,
+      )
+    : null;
+  if (!input.quick && !brand) throw new Error("Ingresá la marca");
   if (!category) throw new Error("Ingresá el rubro");
+  if (!Number.isInteger(stock) || stock < 0) {
+    throw new Error("El stock no puede ser negativo");
+  }
   const duplicate = await sql<{ id: string }>(
     "select id from products where lower(code) = lower($1)",
     [code],
   );
   if (duplicate[0]) throw new Error("Ya existe un producto con ese código");
+  const duplicateNumeric = await sql<{ id: string }>(
+    "select id from products where numeric_code = $1",
+    [numericCode],
+  );
+  if (duplicateNumeric[0]) {
+    throw new Error("Ya existe un producto con ese código numérico");
+  }
 
   const id = crypto.randomUUID();
   await sql(
     `insert into products (
-       id, code, description_es, description_en, brand, category,
-       weight_kg, width_cm, height_cm, depth_cm, stock, expiry_date,
-       photo_url, physical_details
-     ) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
+       id, code, numeric_code, description_es, description_en, detail, brand, category,
+       presentation, content_unit, content_amount, weight_kg, width_cm, height_cm,
+       depth_cm, stock, expiry_date, photo_url, physical_details
+     ) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)`,
     [
       id,
       code,
+      numericCode,
       descriptionEs,
       input.description_en.trim() || descriptionEs,
+      detail,
       brand,
       category,
+      presentation,
+      packing?.content_unit ?? null,
+      packing?.content_amount ?? null,
       input.weight_kg,
       input.width_cm,
       input.height_cm,
       input.depth_cm,
-      input.stock,
+      stock,
       input.expiry_date,
       input.photo_url,
       input.physical_details,
@@ -462,6 +528,7 @@ export async function updateProduct(
   id: string,
   input: {
     code: string;
+    numeric_code?: string;
     description_es: string;
     description_en: string;
     brand: string;
@@ -478,10 +545,16 @@ export async function updateProduct(
   const current = await getProduct(id);
   if (!current) throw new Error("Producto no encontrado");
   const code = input.code.trim();
+  const numericCode = normalizeNumericCode(
+    (input.numeric_code ?? current.numeric_code).trim(),
+  );
   const descriptionEs = input.description_es.trim();
   const brand = input.brand.trim();
   const category = input.category.trim();
   if (!code) throw new Error("Ingresá el código del producto");
+  if (!numericCode) {
+    throw new Error("El código numérico tiene que tener 5 dígitos");
+  }
   if (!descriptionEs) throw new Error("Ingresá el nombre del producto");
   if (!brand) throw new Error("Ingresá la marca");
   if (!category) throw new Error("Ingresá el rubro");
@@ -490,25 +563,34 @@ export async function updateProduct(
     [code, id],
   );
   if (duplicate[0]) throw new Error("Ya existe un producto con ese código");
+  const duplicateNumeric = await sql<{ id: string }>(
+    "select id from products where numeric_code = $1 and id <> $2",
+    [numericCode, id],
+  );
+  if (duplicateNumeric[0]) {
+    throw new Error("Ya existe un producto con ese código numérico");
+  }
 
   await sql(
     `update products set
        code = $2,
-       description_es = $3,
-       description_en = $4,
-       brand = $5,
-       category = $6,
-       weight_kg = $7,
-       width_cm = $8,
-       height_cm = $9,
-       depth_cm = $10,
-       expiry_date = $11,
-       photo_url = $12,
-       physical_details = $13
+       numeric_code = $3,
+       description_es = $4,
+       description_en = $5,
+       brand = $6,
+       category = $7,
+       weight_kg = $8,
+       width_cm = $9,
+       height_cm = $10,
+       depth_cm = $11,
+       expiry_date = $12,
+       photo_url = $13,
+       physical_details = $14
      where id = $1`,
     [
       id,
       code,
+      numericCode,
       descriptionEs,
       input.description_en.trim() || descriptionEs,
       brand,
@@ -638,7 +720,7 @@ export async function listMovementPage(input: {
   const page = Math.min(Math.max(1, input.page), pages);
   const offset = (page - 1) * pageSize;
   const rows = await sql<Record<string, unknown>>(
-    `select m.*, pr.code, pr.description_es, pr.description_en, pr.brand, pr.category,
+    `select m.*, pr.code, pr.numeric_code, pr.description_es, pr.description_en, pr.brand, pr.category,
             pr.weight_kg, pr.width_cm, pr.height_cm, pr.depth_cm, pr.stock,
             pr.expiry_date, pr.photo_url, pr.physical_details, pr.created_at as product_created_at
      from movements m
@@ -1117,6 +1199,9 @@ export async function registerMovement(input: {
   if (input.movement_type === "salida" && product.stock < input.quantity) {
     throw new Error("Stock insuficiente para la salida");
   }
+  if (product.stock < 0) {
+    throw new Error("El saldo no puede quedar negativo");
+  }
 
   let locationLabel = input.location_label.trim();
   const locationId = input.location_id?.trim() ?? "";
@@ -1153,15 +1238,18 @@ export async function registerMovement(input: {
     throw new Error("Seleccione una ubicación del producto");
   }
 
-  const nextStock =
-    input.movement_type === "entrada"
-      ? product.stock + input.quantity
-      : product.stock - input.quantity;
-
-  await sql("update products set stock = $2 where id = $1", [
-    input.product_id,
-    nextStock,
-  ]);
+  const delta =
+    input.movement_type === "entrada" ? input.quantity : -input.quantity;
+  const updated = await sql<{ stock: number }>(
+    `update products
+     set stock = stock + $2
+     where id = $1 and stock + $2 >= 0
+     returning stock`,
+    [input.product_id, delta],
+  );
+  if (!updated[0]) {
+    throw new Error("El saldo no puede quedar negativo");
+  }
   await sql(
     `insert into movements (
        id, movement_type, product_id, quantity, person_name, person_role,

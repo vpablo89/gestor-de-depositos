@@ -35,7 +35,7 @@ export function ProductCard({
         />
         <div className="absolute left-3 top-3 flex flex-wrap gap-2">
           <Badge className="bg-[#0b1d22]/85 text-white backdrop-blur">
-            {product.code}
+            {product.numeric_code}
           </Badge>
           {expiredSoon ? (
             <Badge className="bg-[#c45c26] text-white">Vence pronto</Badge>

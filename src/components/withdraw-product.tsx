@@ -185,7 +185,9 @@ export function WithdrawProduct({
       <article className="rounded-3xl border border-[#d7e4e7] bg-white p-5 shadow-[0_12px_40px_rgba(11,29,34,0.06)]">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
-            <Badge className="bg-[#0b1d22] text-white">{product.code}</Badge>
+            <Badge className="bg-[#0b1d22] text-white">
+              {product.numeric_code}
+            </Badge>
             <h3 className="mt-2 font-heading text-2xl text-[#0b1d22]">
               {product.description_es}
             </h3>
@@ -197,7 +199,13 @@ export function WithdrawProduct({
             <p className="text-xs uppercase tracking-wide text-[#5d7479]">
               Stock
             </p>
-            <p className="font-heading text-3xl text-[#1f6f78]">{product.stock}</p>
+            <p
+              className={`font-heading text-3xl ${
+                product.stock > 0 ? "text-[#1b7f3a]" : "text-[#c62828]"
+              }`}
+            >
+              {Math.max(0, product.stock)}
+            </p>
           </div>
         </div>
       </article>

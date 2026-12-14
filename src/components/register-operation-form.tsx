@@ -3,19 +3,18 @@
 import { useEffect, useMemo, useState } from "react";
 import type { Product, WarehousePosition } from "@/lib/types";
 import type { SessionUser } from "@/lib/auth";
+import { formatPresentation } from "@/lib/presentation";
 import { canWrite, ROLE_LABELS } from "@/lib/roles";
+import { NewProductDialog } from "@/components/new-product-dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-
-function matchesProduct(product: Product, query: string) {
-  const q = query.trim().toLowerCase();
-  if (q.length < 2) return false;
-  return [product.code, product.description_es, product.brand, product.category]
-    .join(" ")
-    .toLowerCase()
-    .includes(q);
-}
+import {
+  matchesProductSearch,
+  PRODUCT_SEARCH_HINT,
+  PRODUCT_SEARCH_PLACEHOLDER,
+  productSearchReady,
+} from "@/lib/product-search";
 
 function placeName(position: WarehousePosition) {
   const stock =
@@ -27,10 +26,12 @@ export function RegisterOperationForm({
   products,
   user,
   onStockChange,
+  onProductCreated,
 }: {
   products: Product[];
   user: SessionUser;
   onStockChange?: (productId: string, nextStock: number) => void;
+  onProductCreated?: (product: Product) => void;
 }) {
   const [kind, setKind] = useState<"ingreso" | "interno">("ingreso");
   const [query, setQuery] = useState("");
@@ -43,12 +44,28 @@ export function RegisterOperationForm({
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
+  const [createdProducts, setCreatedProducts] = useState<Product[]>([]);
+  const [createOpen, setCreateOpen] = useState(false);
+
+  const catalog = useMemo(() => {
+    const known = new Set(products.map((item) => item.id));
+    return [
+      ...createdProducts.filter((item) => !known.has(item.id)),
+      ...products,
+    ];
+  }, [createdProducts, products]);
+  const categories = useMemo(
+    () => catalog.map((item) => item.category.trim()).filter(Boolean),
+    [catalog],
+  );
 
   const matches = useMemo(() => {
-    if (query.trim().length < 2) return [];
-    return products.filter((product) => matchesProduct(product, query)).slice(0, 8);
-  }, [products, query]);
-  const product = products.find((item) => item.id === productId) ?? null;
+    if (!productSearchReady(query)) return [];
+    return catalog
+      .filter((product) => matchesProductSearch(product, query))
+      .slice(0, 8);
+  }, [catalog, query]);
+  const product = catalog.find((item) => item.id === productId) ?? null;
   const occupied = positions.filter((position) => position.quantity > 0);
 
   useEffect(() => {
@@ -206,8 +223,32 @@ export function RegisterOperationForm({
             setQuery(event.target.value);
             setProductId("");
           }}
-          placeholder="Código o nombre (mín. 2 caracteres)"
+          placeholder={PRODUCT_SEARCH_PLACEHOLDER}
         />
+        {productId === "" && !productSearchReady(query) ? (
+          <p className="mt-1 text-sm text-[#5d7479]">{PRODUCT_SEARCH_HINT}</p>
+        ) : null}
+        {productId === "" && productSearchReady(query) && matches.length === 0 ? (
+          <p className="mt-1 text-sm text-[#5d7479]">
+            No hay coincidencias para “{query.trim()}”.
+          </p>
+        ) : null}
+        {product && formatPresentation(product) ? (
+          <p className="mt-1 text-sm text-[#5d7479]">
+            {formatPresentation(product)}
+          </p>
+        ) : null}
+        {kind === "ingreso" && productId === "" ? (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="mt-2"
+            onClick={() => setCreateOpen(true)}
+          >
+            Agregar producto
+          </Button>
+        ) : null}
         {productId === "" && matches.length > 0 ? (
           <ul className="absolute z-10 mt-1 max-h-60 w-full overflow-auto rounded-2xl border border-[#d7e4e7] bg-white shadow-lg">
             {matches.map((item) => (
@@ -219,7 +260,8 @@ export function RegisterOperationForm({
                 >
                   {item.description_es}
                   <span className="mt-0.5 block text-xs text-[#5d7479]">
-                    {item.code} · stock {item.stock}
+                    {item.numeric_code} · stock {item.stock}
+                    {formatPresentation(item) ? ` · ${formatPresentation(item)}` : ""}
                   </span>
                 </button>
               </li>
@@ -287,6 +329,17 @@ export function RegisterOperationForm({
       </Button>
       {error ? <p className="text-sm text-[#c45c26]">{error}</p> : null}
       {done ? <p className="text-sm text-[#1f6f78]">{done}</p> : null}
+      <NewProductDialog
+        open={createOpen}
+        initialName={productSearchReady(query) ? query.trim() : ""}
+        categories={categories}
+        onOpenChange={setCreateOpen}
+        onCreated={(created) => {
+          setCreatedProducts((current) => [created, ...current]);
+          onProductCreated?.(created);
+          chooseProduct(created);
+        }}
+      />
     </section>
   );
 }

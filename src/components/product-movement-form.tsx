@@ -9,6 +9,12 @@ import { ProductEditorDialog } from "@/components/product-editor-dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import {
+  matchesProductSearch,
+  PRODUCT_SEARCH_HINT,
+  PRODUCT_SEARCH_PLACEHOLDER,
+  productSearchReady,
+} from "@/lib/product-search";
 
 type Operator = {
   identity_sub: string;
@@ -34,12 +40,7 @@ function countLabel(count: number, singular: string, plural: string) {
 }
 
 function matchesProduct(product: Product, query: string): boolean {
-  const q = query.trim().toLowerCase();
-  if (q.length < 2) return false;
-  return [product.code, product.description_es, product.brand, product.category]
-    .join(" ")
-    .toLowerCase()
-    .includes(q);
+  return matchesProductSearch(product, query);
 }
 
 export function ProductMovementForm({
@@ -90,9 +91,10 @@ export function ProductMovementForm({
       : null
     : positiveInt(totalInput);
   const productMatches = useMemo(() => {
-    const q = productQuery.trim();
-    if (q.length < 2) return [];
-    return products.filter((item) => matchesProduct(item, q)).slice(0, 8);
+    if (!productSearchReady(productQuery)) return [];
+    return products
+      .filter((item) => matchesProduct(item, productQuery))
+      .slice(0, 8);
   }, [productQuery, products]);
 
   useEffect(() => {
@@ -351,9 +353,12 @@ export function ProductMovementForm({
           id="panel_product_search"
           value={productQuery}
           onChange={(event) => setProductQuery(event.target.value)}
-          placeholder="Buscar por código, nombre, marca o rubro"
+          placeholder={PRODUCT_SEARCH_PLACEHOLDER}
         />
-        {productQuery.trim().length >= 2 ? (
+        {!productSearchReady(productQuery) ? (
+          <p className="text-sm text-[#5d7479]">{PRODUCT_SEARCH_HINT}</p>
+        ) : null}
+        {productSearchReady(productQuery) ? (
           productMatches.length === 0 ? (
             <p className="text-sm text-[#5d7479]">
               No hay coincidencias. Si es un producto nuevo, usá el botón de
@@ -376,7 +381,7 @@ export function ProductMovementForm({
                         {item.description_es}
                       </span>
                       <span className="block text-xs text-[#5d7479]">
-                        {item.code} · {item.brand || "Sin marca"} ·{" "}
+                        {item.numeric_code} · {item.brand || "Sin marca"} ·{" "}
                         {item.category || "Sin rubro"}
                       </span>
                     </span>
@@ -392,7 +397,7 @@ export function ProductMovementForm({
         <p className="text-sm text-[#5d7479]">
           Seleccionado:{" "}
           <span className="font-medium text-[#0b1d22]">
-            {product.code} · {product.description_es}
+            {product.numeric_code} · {product.description_es}
           </span>
         </p>
       </div>

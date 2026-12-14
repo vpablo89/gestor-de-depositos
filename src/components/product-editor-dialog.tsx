@@ -14,6 +14,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 
 type Draft = {
+  numeric_code: string;
   code: string;
   description_es: string;
   brand: string;
@@ -28,6 +29,7 @@ type Draft = {
 };
 
 const emptyDraft: Draft = {
+  numeric_code: "",
   code: "",
   description_es: "",
   brand: "",
@@ -43,6 +45,7 @@ const emptyDraft: Draft = {
 
 function draftFromProduct(product: Product): Draft {
   return {
+    numeric_code: product.numeric_code,
     code: product.code,
     description_es: product.description_es,
     brand: product.brand,
@@ -88,6 +91,7 @@ export function ProductEditorDialog({
     setPending(true);
     setError(null);
     const payload = {
+      numeric_code: draft.numeric_code.trim(),
       code: draft.code.trim(),
       description_es: draft.description_es.trim(),
       description_en: product?.description_en ?? "",
@@ -128,14 +132,26 @@ export function ProductEditorDialog({
             {editing ? "Editar producto" : "Nuevo producto"}
           </DialogTitle>
           <DialogDescription>
-            Código, nombre, marca y rubro son obligatorios. La imagen y la
-            descripción gráfica se pueden agregar o editar después.
+            El código numérico tiene 5 dígitos. Nombre, marca y rubro son
+            obligatorios. Si dejás el código numérico vacío al crear, se asigna
+            el siguiente.
           </DialogDescription>
         </DialogHeader>
         <form onSubmit={onSubmit} className="grid gap-3 sm:grid-cols-2">
           <Field
-            id="editor_code"
+            id="editor_numeric_code"
             label="Código"
+            required={editing}
+            value={draft.numeric_code}
+            inputMode="numeric"
+            maxLength={5}
+            onChange={(value) =>
+              setField("numeric_code", value.replace(/\D/g, "").slice(0, 5))
+            }
+          />
+          <Field
+            id="editor_code"
+            label="Código de catálogo"
             required
             value={draft.code}
             onChange={(value) => setField("code", value)}
@@ -249,6 +265,8 @@ function Field({
   onChange,
   required = false,
   type = "text",
+  inputMode,
+  maxLength,
 }: {
   id: string;
   label: string;
@@ -256,6 +274,8 @@ function Field({
   onChange: (value: string) => void;
   required?: boolean;
   type?: string;
+  inputMode?: "numeric";
+  maxLength?: number;
 }) {
   return (
     <div className="space-y-1.5">
@@ -268,6 +288,8 @@ function Field({
         type={type}
         value={value}
         required={required}
+        inputMode={inputMode}
+        maxLength={maxLength}
         step={type === "number" ? "0.01" : undefined}
         onChange={(event) => onChange(event.target.value)}
       />

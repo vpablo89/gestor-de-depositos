@@ -39,7 +39,8 @@ export function ProductCreateForm({ user }: { user: SessionUser }) {
       <h3 className="font-heading text-xl text-[#0b1d22]">Nuevo producto</h3>
       <div className="grid gap-3 sm:grid-cols-2">
         {[
-          ["code", "Código", "ALM-010"],
+          ["numeric_code", "Código", "00009"],
+          ["code", "Código de catálogo", "ALM-010"],
           ["description_es", "Descripción (ES)", "Nombre en español"],
           ["description_en", "Description (EN)", "English name"],
           ["brand", "Marca", "Marca"],
@@ -53,12 +54,22 @@ export function ProductCreateForm({ user }: { user: SessionUser }) {
               name={name}
               placeholder={placeholder}
               required={name === "code" || name.startsWith("description")}
+              inputMode={name === "numeric_code" ? "numeric" : undefined}
+              maxLength={name === "numeric_code" ? 5 : undefined}
+              pattern={name === "numeric_code" ? "\\d{1,5}" : undefined}
             />
           </div>
         ))}
         <div className="space-y-1.5">
           <Label htmlFor="stock">Stock inicial</Label>
-          <Input id="stock" name="stock" type="number" min={0} defaultValue={0} />
+          <Input
+            id="stock"
+            name="stock"
+            type="number"
+            min={0}
+            step={1}
+            defaultValue={0}
+          />
         </div>
         <div className="space-y-1.5">
           <Label htmlFor="weight_kg">Peso (kg)</Label>

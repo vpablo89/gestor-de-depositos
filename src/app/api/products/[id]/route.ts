@@ -26,6 +26,7 @@ export async function PATCH(
   try {
     const product = await updateProduct(id, {
       code: String(body.code ?? "").trim(),
+      numeric_code: String(body.numeric_code ?? "").trim(),
       description_es: String(body.description_es ?? "").trim(),
       description_en: String(body.description_en ?? "").trim(),
       brand: String(body.brand ?? "").trim(),

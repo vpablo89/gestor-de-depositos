@@ -208,6 +208,26 @@ async function insertProducts(products) {
       );
       if (result.rows[0]?.inserted === true) inserted += 1;
     }
+    await db.query(
+      "alter table products add column if not exists numeric_code text",
+    );
+    await db.query(
+      `with missing as (
+         select id, row_number() over (order by code, id) as rn
+         from products
+         where numeric_code is null or numeric_code !~ '^[0-9]{5}$'
+       ),
+       bounds as (
+         select coalesce(max(numeric_code::int), 0) as max_code
+         from products
+         where numeric_code ~ '^[0-9]{5}$'
+       )
+       update products p
+       set numeric_code = lpad((bounds.max_code + missing.rn)::text, 5, '0')
+       from missing, bounds
+       where p.id = missing.id
+         and bounds.max_code + missing.rn <= 99999`,
+    );
     await db.query("commit");
     const count = await db.query(
       "select count(*)::int as total from products where category like 'Ferretería%'",
