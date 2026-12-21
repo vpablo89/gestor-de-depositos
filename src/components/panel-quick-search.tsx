@@ -4,19 +4,24 @@ import { useEffect, useMemo, useState } from "react";
 import { Search, X } from "lucide-react";
 import type { Product } from "@/lib/types";
 import type { SessionUser } from "@/lib/auth";
-import { canWrite, ROLE_LABELS } from "@/lib/roles";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { t } from "@/lib/labels";
+import { describeStock, formatPresentation } from "@/lib/presentation";
 import {
   matchesProductSearch,
   PRODUCT_SEARCH_HINT,
   PRODUCT_SEARCH_PLACEHOLDER,
   productSearchReady,
 } from "@/lib/product-search";
-import { ProductEditorDialog } from "@/components/product-editor-dialog";
-import { ProductMovementForm } from "@/components/product-movement-form";
 import { MovementHistory } from "@/components/movement-history";
 import { RegisterOperationForm } from "@/components/register-operation-form";
 import { WithdrawProduct } from "@/components/withdraw-product";
@@ -197,6 +202,11 @@ export function PanelQuickSearch({
     setSelectedId(product.id);
   }
 
+  function withdrawProduct(product: Product) {
+    openProduct(product);
+    setMode("retirar");
+  }
+
   const selected =
     selectedId != null
       ? (catalog.find((p) => p.id === selectedId) ?? null)
@@ -343,18 +353,8 @@ export function PanelQuickSearch({
         ) : selected ? (
           <ProductSearchDetail
             product={selected}
-            products={catalog}
-            user={user}
-            allowMovement={false}
             onBack={() => setSelectedId(null)}
-            onStockUpdated={(stock) =>
-              setStockOverrides((prev) => ({ ...prev, [selected.id]: stock }))
-            }
-            onProductChange={(next) => {
-              setSavedProducts((prev) => ({ ...prev, [next.id]: next }));
-              setSelectedId(next.id);
-              rememberProduct(next.id);
-            }}
+            onWithdraw={() => withdrawProduct(selected)}
           />
         ) : results.length === 0 ? (
           <div className="rounded-3xl border border-[#d7e4e7] bg-white p-8 text-center">
@@ -370,15 +370,19 @@ export function PanelQuickSearch({
             </p>
           </div>
         ) : (
-          <div className="space-y-3">
+          <div className="mx-auto w-full max-w-3xl space-y-3">
             <p className="text-sm text-[#5d7479]">
               {results.length} resultado{results.length === 1 ? "" : "s"}
             </p>
-            <ProductResultList products={results} onOpen={openProduct} />
+            <ProductResultList
+              products={results}
+              onOpen={openProduct}
+              onWithdraw={withdrawProduct}
+            />
           </div>
         )
       ) : mode === "stock" ? (
-        <section className="space-y-3">
+        <section className="mx-auto w-full max-w-3xl space-y-3">
           <div>
             <p className="text-xs font-medium uppercase tracking-[0.2em] text-[#1f6f78]">
               Historial
@@ -393,7 +397,11 @@ export function PanelQuickSearch({
               volver a verlo.
             </p>
           ) : (
-            <ProductResultList products={recentProducts} onOpen={openProduct} />
+            <ProductResultList
+              products={recentProducts}
+              onOpen={openProduct}
+              onWithdraw={withdrawProduct}
+            />
           )}
         </section>
       ) : (
@@ -406,50 +414,141 @@ export function PanelQuickSearch({
 }
 
 function stockTone(stock: number) {
-  return stock > 0 ? "text-[#1b7f3a]" : "text-[#c62828]";
+  return stock > 0 ? "text-[#0f6b2c]" : "text-[#c62828]";
+}
+
+function stockBadgeTone(stock: number) {
+  return stock > 0
+    ? "bg-[#d9f2df] text-[#0f6b2c] ring-1 ring-[#8fd4a3]"
+    : "bg-[#fdecea] text-[#c62828] ring-1 ring-[#f0b4ae]";
+}
+
+function productPhotoSrc(product: Product) {
+  return product.photo_url ?? "/placeholder-product.svg";
+}
+
+function ProductPhotoThumb({
+  src,
+  alt,
+  size = "md",
+}: {
+  src: string;
+  alt: string;
+  size?: "md" | "lg";
+}) {
+  const [open, setOpen] = useState(false);
+  const sizeClass = size === "lg" ? "h-24 w-24" : "h-16 w-16";
+
+  return (
+    <>
+      <button
+        type="button"
+        onClick={() => setOpen(true)}
+        className={`shrink-0 overflow-hidden rounded-2xl border border-[#d7e4e7] bg-[#e8f1f3] ${sizeClass}`}
+        aria-label={`Agrandar foto de ${alt}`}
+      >
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img src={src} alt="" className="h-full w-full object-cover" />
+      </button>
+      <Dialog open={open} onOpenChange={setOpen}>
+        <DialogContent className="bg-white sm:max-w-3xl">
+          <DialogHeader>
+            <DialogTitle>{alt}</DialogTitle>
+            <DialogDescription>Foto del producto</DialogDescription>
+          </DialogHeader>
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            src={src}
+            alt={alt}
+            className="max-h-[70vh] w-full rounded-xl bg-[#e8f1f3] object-contain"
+          />
+        </DialogContent>
+      </Dialog>
+    </>
+  );
 }
 
 function ProductResultList({
   products,
   onOpen,
+  onWithdraw,
 }: {
   products: Product[];
   onOpen: (product: Product) => void;
+  onWithdraw: (product: Product) => void;
 }) {
   return (
     <ul className="overflow-hidden rounded-3xl border border-[#d7e4e7] bg-white">
       {products.map((product) => {
         const stock = Math.max(0, product.stock);
+        const stockInfo = describeStock(product, stock);
+        const code = product.numeric_code || product.code;
         return (
           <li
             key={product.id}
             className="border-b border-[#e4eef0] last:border-b-0"
           >
-            <button
-              type="button"
-              onClick={() => onOpen(product)}
-              className="flex w-full items-center justify-between gap-4 px-4 py-3 text-left transition hover:bg-[#f7fbfc]"
-            >
-              <span className="min-w-0">
+            <div className="flex flex-wrap items-center gap-3 px-3 py-2.5">
+              <ProductPhotoThumb
+                src={productPhotoSrc(product)}
+                alt={product.description_es}
+              />
+              <button
+                type="button"
+                onClick={() => onOpen(product)}
+                className="min-w-0 flex-1 text-left"
+              >
+                <span className="block text-sm text-[#5d7479]">{code}</span>
                 <span className="block font-medium text-[#0b1d22]">
                   {product.description_es}
                 </span>
-                <span className="mt-0.5 block text-sm text-[#5d7479]">
-                  {product.numeric_code} · {product.brand || "Sin marca"}
-                  {product.category ? ` · ${product.category}` : ""}
+                {stockInfo.perPackage && !stockInfo.packages ? (
+                  <span className="block text-xs text-[#1f6f78]">
+                    {stockInfo.perPackage}
+                  </span>
+                ) : formatPresentation(product) && !stockInfo.packages ? (
+                  <span className="block text-xs text-[#1f6f78]">
+                    {formatPresentation(product)}
+                  </span>
+                ) : null}
+              </button>
+              <span
+                className={`inline-flex min-w-[5.5rem] shrink-0 flex-col items-center rounded-2xl px-3 py-1.5 ${stockBadgeTone(stock)}`}
+              >
+                <span className="text-[11px] font-semibold uppercase tracking-wide">
+                  {t("stock")}
                 </span>
-              </span>
-              <span className="shrink-0 text-right">
-                <span className="block text-xs uppercase tracking-wide text-[#5d7479]">
-                  Stock
-                </span>
+                {stockInfo.packages ? (
+                  <span className="font-heading text-xl font-bold leading-none">
+                    {stockInfo.packages}
+                  </span>
+                ) : null}
+                {stockInfo.perPackage && stockInfo.packages ? (
+                  <span className="mt-1 max-w-[9.5rem] text-center text-[11px] leading-tight">
+                    {stockInfo.perPackage}
+                  </span>
+                ) : null}
                 <span
-                  className={`font-heading text-2xl leading-none ${stockTone(stock)}`}
+                  className={`font-heading font-bold leading-none ${
+                    stockInfo.packages
+                      ? "mt-1 max-w-[9.5rem] text-center text-sm"
+                      : stockInfo.total.length > 6
+                        ? "max-w-[9.5rem] text-center text-sm"
+                        : "text-3xl"
+                  }`}
                 >
-                  {stock}
+                  {stockInfo.total}
                 </span>
               </span>
-            </button>
+              <Button
+                type="button"
+                disabled={stock <= 0}
+                onClick={() => onWithdraw(product)}
+                className="bg-[#f0b429] text-[#1a1200] hover:bg-[#e0a61f]"
+              >
+                Retirar
+              </Button>
+            </div>
           </li>
         );
       })}
@@ -459,25 +558,16 @@ function ProductResultList({
 
 function ProductSearchDetail({
   product,
-  products,
-  user,
-  allowMovement = true,
   onBack,
-  onStockUpdated,
-  onProductChange,
+  onWithdraw,
 }: {
   product: Product;
-  products: Product[];
-  user: SessionUser;
-  allowMovement?: boolean;
   onBack: () => void;
-  onStockUpdated: (stock: number) => void;
-  onProductChange: (product: Product) => void;
+  onWithdraw: () => void;
 }) {
-  const [editOpen, setEditOpen] = useState(false);
-  const dims = [product.width_cm, product.height_cm, product.depth_cm]
-    .filter((v) => v != null)
-    .join(" × ");
+  const stock = Math.max(0, product.stock);
+  const stockInfo = describeStock(product, stock);
+  const code = product.numeric_code || product.code;
 
   return (
     <div className="space-y-4">
@@ -489,114 +579,51 @@ function ProductSearchDetail({
         ← Volver a resultados
       </button>
 
-      <article className="overflow-hidden rounded-3xl border border-[#d7e4e7] bg-white shadow-[0_12px_40px_rgba(11,29,34,0.06)]">
-        <div className="grid gap-0 md:grid-cols-[220px_1fr]">
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img
-            src={product.photo_url ?? "/placeholder-product.svg"}
+      <article className="rounded-3xl border border-[#d7e4e7] bg-white p-4 shadow-[0_12px_40px_rgba(11,29,34,0.06)] sm:p-5">
+        <div className="flex flex-wrap items-center gap-4">
+          <ProductPhotoThumb
+            src={productPhotoSrc(product)}
             alt={product.description_es}
-            className="h-52 w-full object-cover md:h-full"
+            size="lg"
           />
-          <div className="space-y-4 p-5 sm:p-6">
-            <div className="flex flex-wrap items-start justify-between gap-2">
-              <div>
-                <Badge className="bg-[#0b1d22] text-white">
-                  {product.numeric_code}
-                </Badge>
-                <h3 className="mt-2 font-heading text-2xl text-[#0b1d22]">
-                  {product.description_es}
-                </h3>
-                <p className="text-sm text-[#5d7479]">
-                  {product.description_en}
-                </p>
-              </div>
-              <div className="rounded-2xl bg-[#eef6f7] px-4 py-2 text-right">
-                <p className="text-xs uppercase tracking-wide text-[#5d7479]">
-                  {t("stock")}
-                </p>
-                <p
-                  className={`font-heading text-3xl ${stockTone(product.stock)}`}
-                >
-                  {Math.max(0, product.stock)}
-                </p>
-              </div>
-            </div>
-            <dl className="grid grid-cols-2 gap-3 text-sm sm:grid-cols-3">
-              <div>
-                <dt className="text-[#7a9095]">Código de catálogo</dt>
-                <dd className="font-medium text-[#0b1d22]">{product.code}</dd>
-              </div>
-              <div>
-                <dt className="text-[#7a9095]">{t("brand")}</dt>
-                <dd className="font-medium text-[#0b1d22]">
-                  {product.brand || "—"}
-                </dd>
-              </div>
-              <div>
-                <dt className="text-[#7a9095]">{t("category")}</dt>
-                <dd className="font-medium text-[#0b1d22]">
-                  {product.category || "—"}
-                </dd>
-              </div>
-              <div>
-                <dt className="text-[#7a9095]">{t("weight")}</dt>
-                <dd className="font-medium text-[#0b1d22]">
-                  {product.weight_kg != null ? `${product.weight_kg} kg` : "—"}
-                </dd>
-              </div>
-              <div>
-                <dt className="text-[#7a9095]">{t("dimensions")}</dt>
-                <dd className="font-medium text-[#0b1d22]">
-                  {dims ? `${dims} cm` : "—"}
-                </dd>
-              </div>
-              <div>
-                <dt className="text-[#7a9095]">{t("expiry")}</dt>
-                <dd className="font-medium text-[#0b1d22]">
-                  {product.expiry_date || "—"}
-                </dd>
-              </div>
-            </dl>
-            <p className="text-sm text-[#5d7479]">
-              <span className="font-medium text-[#1f6f78]">
-                Descripción gráfica:{" "}
-              </span>
-              {product.physical_details || "Sin descripción gráfica"}
-            </p>
-            {canWrite(user.role) ? (
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() => setEditOpen(true)}
-              >
-                Editar ficha
-              </Button>
-            ) : null}
+          <div className="min-w-0 flex-1">
+            <Badge className="bg-[#0b1d22] text-white">{code}</Badge>
+            <h3 className="mt-2 font-heading text-2xl text-[#0b1d22]">
+              {product.description_es}
+            </h3>
           </div>
+          <div
+            className={`rounded-2xl px-4 py-2 text-right ${stockBadgeTone(stock)}`}
+          >
+            <p className="text-xs font-semibold uppercase tracking-wide">
+              {t("stock")}
+            </p>
+            {stockInfo.packages ? (
+              <p className="font-heading text-3xl font-bold leading-none">
+                {stockInfo.packages}
+              </p>
+            ) : null}
+            {stockInfo.perPackage ? (
+              <p className="mt-1 text-xs text-[#5d7479]">{stockInfo.perPackage}</p>
+            ) : null}
+            <p
+              className={`font-heading font-bold leading-none ${
+                stockInfo.packages ? "mt-1 text-2xl" : "text-4xl"
+              }`}
+            >
+              {stockInfo.total}
+            </p>
+          </div>
+          <Button
+            type="button"
+            disabled={stock <= 0}
+            onClick={onWithdraw}
+            className="bg-[#f0b429] text-[#1a1200] hover:bg-[#e0a61f]"
+          >
+            Retirar
+          </Button>
         </div>
       </article>
-      <ProductEditorDialog
-        open={editOpen}
-        product={product}
-        onOpenChange={setEditOpen}
-        onSaved={onProductChange}
-      />
-
-      {allowMovement && canWrite(user.role) ? (
-        <ProductMovementForm
-          product={product}
-          products={products}
-          user={user}
-          onDone={onStockUpdated}
-          onProductChange={onProductChange}
-        />
-      ) : allowMovement ? (
-        <div className="rounded-3xl border border-[#d7e4e7] bg-[#f7fbfc] p-5 text-sm text-[#5d7479]">
-          Tu rol ({ROLE_LABELS[user.role]}) es de solo lectura: podés ver el
-          producto, pero no registrar entradas ni salidas.
-        </div>
-      ) : null}
     </div>
   );
 }

@@ -1,15 +1,82 @@
 import { assertSameOriginMutation } from "@/lib/csrf";
-import { getSessionUser } from "@/lib/auth";
+import { getSessionUser, requireSessionUser } from "@/lib/auth";
+import {
+  isProductPresentation,
+  presentationDetails,
+  intakeStockQuantity,
+} from "@/lib/presentation";
 import { canWrite, ROLE_LABELS, isAppRole } from "@/lib/roles";
 import {
+  completeMovementRemito,
+  getMovement,
   listMovementPage,
   listMovements,
   listRoles,
+  moveEntireRack,
   registerInternalMovement,
   registerMovement,
+  resolveProductForPackaging,
+  updateProductPackaging,
 } from "@/lib/warehouse";
 
+function remitoNotes(body: Record<string, unknown>): string {
+  return [
+    String(body.proveedor_nombre ?? "").trim()
+      ? `Proveedor ${String(body.proveedor_nombre ?? "").trim()}`
+      : "",
+    String(body.remito_numero ?? "").trim()
+      ? `Remito ${String(body.remito_numero ?? "").trim()}`
+      : "",
+    body.remito_fecha ? `fecha ${String(body.remito_fecha)}` : "",
+    String(body.remito_detalle ?? "").trim(),
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+
+async function applyPackaging(
+  item: Record<string, unknown>,
+  mode: "lock" | "variant" = "lock",
+) {
+  if (!isProductPresentation(item.presentation)) return;
+  const packing = presentationDetails(
+    item.presentation,
+    item.content_unit,
+    item.content_amount,
+  );
+  if (mode === "variant") {
+    const product = await resolveProductForPackaging({
+      product_id: String(item.product_id ?? ""),
+      presentation: item.presentation,
+      content_unit: packing.content_unit,
+      content_amount: packing.content_amount,
+    });
+    item.product_id = product.id;
+    return;
+  }
+  await updateProductPackaging({
+    product_id: String(item.product_id ?? ""),
+    presentation: item.presentation,
+    content_unit: packing.content_unit,
+    content_amount: packing.content_amount,
+  });
+}
+
+function quantityFromItem(item: Record<string, unknown>): number {
+  if (isProductPresentation(item.presentation)) {
+    return intakeStockQuantity({
+      presentation: item.presentation,
+      contentAmount: item.content_amount,
+      boxes: item.boxes,
+      containers: item.containers ?? item.quantity,
+    });
+  }
+  return Number(item.quantity ?? 0);
+}
+
 export async function GET(request: Request) {
+  const session = await requireSessionUser(request);
+  if (session.error) return session.error;
   const params = new URL(request.url).searchParams;
   if (params.has("page")) {
     const type = params.get("type");
@@ -33,6 +100,33 @@ export async function GET(request: Request) {
   });
 }
 
+export async function PATCH(request: Request) {
+  const blocked = assertSameOriginMutation(request);
+  if (blocked) return blocked;
+
+  const user = await getSessionUser(request);
+  if (!canWrite(user.role)) {
+    return Response.json({ error: "Sin permiso de escritura" }, { status: 403 });
+  }
+
+  const body = (await request.json()) as Record<string, unknown>;
+  try {
+    await completeMovementRemito({
+      id: String(body.id ?? ""),
+      proveedor_nombre: String(body.proveedor_nombre ?? ""),
+      remito_fecha: String(body.remito_fecha ?? ""),
+      remito_detalle: String(body.remito_detalle ?? ""),
+      remito_numero: String(body.remito_numero ?? ""),
+    });
+    return Response.json({ ok: true });
+  } catch (error) {
+    return Response.json(
+      { error: error instanceof Error ? error.message : "Error al guardar el remito" },
+      { status: 400 },
+    );
+  }
+}
+
 export async function POST(request: Request) {
   const blocked = assertSameOriginMutation(request);
   if (blocked) return blocked;
@@ -43,17 +137,89 @@ export async function POST(request: Request) {
   }
 
   const body = (await request.json()) as Record<string, unknown>;
+  const personName = String(body.person_name ?? "").trim() || user.name;
+  const personRole =
+    String(body.person_role ?? "").trim() || ROLE_LABELS[user.role];
+
   if (body.movement_type === "interno") {
-    let personName = String(body.person_name ?? "").trim() || user.name;
-    let personRole = String(body.person_role ?? "").trim() || ROLE_LABELS[user.role];
     try {
-      await registerInternalMovement({
-        product_id: String(body.product_id ?? ""),
-        quantity: Number(body.quantity ?? 0),
+      if (body.move_all_rack) {
+        await moveEntireRack({
+          rack_id: String(body.rack_id ?? ""),
+          to_location_id: String(body.to_location_id ?? ""),
+          person_name: personName,
+          person_role: personRole,
+        });
+        return Response.json({ ok: true }, { status: 201 });
+      }
+      const items = Array.isArray(body.items)
+        ? (body.items as Record<string, unknown>[])
+        : [body];
+      for (const item of items) {
+        await applyPackaging(item);
+        await registerInternalMovement({
+          product_id: String(item.product_id ?? body.product_id ?? ""),
+          quantity: quantityFromItem({ ...body, ...item }),
+          person_name: personName,
+          person_role: personRole,
+          from_location_id: String(
+            item.from_location_id ?? body.from_location_id ?? "",
+          ),
+          to_location_id: String(item.to_location_id ?? body.to_location_id ?? ""),
+        });
+      }
+      return Response.json({ ok: true }, { status: 201 });
+    } catch (error) {
+      return Response.json(
+        { error: error instanceof Error ? error.message : "Error al registrar" },
+        { status: 400 },
+      );
+    }
+  }
+
+  if (body.movement_type === "devolucion") {
+    try {
+      const relatedId = String(body.related_movement_id ?? "").trim();
+      const original = relatedId ? await getMovement(relatedId) : null;
+      if (!original) {
+        return Response.json(
+          { error: "Elegí el movimiento a devolver" },
+          { status: 400 },
+        );
+      }
+      await applyPackaging({
+        ...body,
+        product_id: original.product_id,
+      });
+      const quantity = quantityFromItem({
+        ...body,
+        product_id: original.product_id,
+      });
+      if (!Number.isInteger(quantity) || quantity <= 0) {
+        return Response.json(
+          { error: "La cantidad debe ser positiva" },
+          { status: 400 },
+        );
+      }
+      if (quantity > original.quantity) {
+        return Response.json(
+          { error: "La devolución no puede superar la cantidad del movimiento" },
+          { status: 400 },
+        );
+      }
+      const inbound = original.movement_type === "salida";
+      await registerMovement({
+        movement_type: inbound ? "entrada" : "salida",
+        product_id: original.product_id,
+        quantity,
         person_name: personName,
         person_role: personRole,
-        from_location_id: String(body.from_location_id ?? ""),
-        to_location_id: String(body.to_location_id ?? ""),
+        notes: `Devolución de ${original.movement_type} · ${original.product.description_es}`,
+        location_label: String(body.location_label ?? "").trim(),
+        location_id: String(body.location_id ?? "").trim() || null,
+        inbound_kind: inbound ? "otro" : null,
+        related_movement_id: original.id,
+        movimiento_comentario: `Devolución del movimiento ${original.id}`,
       });
       return Response.json({ ok: true }, { status: 201 });
     } catch (error) {
@@ -66,21 +232,23 @@ export async function POST(request: Request) {
 
   const movementType = body.movement_type === "salida" ? "salida" : "entrada";
 
-  let personName = String(body.person_name ?? "").trim();
-  let personRole = String(body.person_role ?? "").trim();
+  let resolvedName = String(body.person_name ?? "").trim();
+  let resolvedRole = String(body.person_role ?? "").trim();
 
-  if (!personName) {
-    personName = user.name;
-    personRole = ROLE_LABELS[user.role];
-  } else if (!personRole) {
+  if (!resolvedName) {
+    resolvedName = user.name;
+    resolvedRole = ROLE_LABELS[user.role];
+  } else if (!resolvedRole) {
     const roles = await listRoles();
     const match = roles.find(
       (row) =>
-        row.display_name === personName || row.identity_sub === String(body.person_sub ?? ""),
+        row.display_name === resolvedName ||
+        row.identity_sub === String(body.person_sub ?? ""),
     );
-    personRole = match && isAppRole(match.role)
-      ? ROLE_LABELS[match.role]
-      : ROLE_LABELS[user.role];
+    resolvedRole =
+      match && isAppRole(match.role)
+        ? ROLE_LABELS[match.role]
+        : ROLE_LABELS[user.role];
   }
 
   const inboundKind =
@@ -95,15 +263,6 @@ export async function POST(request: Request) {
     );
   }
 
-  if (movementType === "entrada" && inboundKind === "proveedor") {
-    if (!String(body.remito_numero ?? "").trim()) {
-      return Response.json(
-        { error: "Ingrese el número de remito del proveedor" },
-        { status: 400 },
-      );
-    }
-  }
-
   if (movementType === "salida" && outboundKind === "cliente") {
     if (!String(body.cliente_nombre ?? "").trim()) {
       return Response.json(
@@ -113,58 +272,70 @@ export async function POST(request: Request) {
     }
   }
 
-  const detailParts: string[] = [];
-  if (movementType === "entrada") {
-    if (inboundKind === "proveedor") {
-      detailParts.push(
-        `Remito ${String(body.remito_numero ?? "").trim()}`,
-        body.remito_fecha ? `fecha ${String(body.remito_fecha)}` : "",
-        String(body.remito_detalle ?? "").trim(),
-      );
-    } else {
-      detailParts.push(String(body.movimiento_comentario ?? "").trim());
-    }
-  } else {
-    const labels: Record<string, string> = {
-      ferreteria: "Stock ferretería",
-      cliente: `Cliente: ${String(body.cliente_nombre ?? "").trim()}`,
-      sucursal: "Envío a otra sucursal",
-      consumo_interno: "Consumo interno",
-    };
-    detailParts.push(labels[outboundKind ?? ""] ?? outboundKind ?? "");
-    detailParts.push(String(body.movimiento_comentario ?? "").trim());
-  }
+  const items = Array.isArray(body.items)
+    ? (body.items as Record<string, unknown>[])
+    : [body];
 
   try {
-    await registerMovement({
-      movement_type: movementType,
-      product_id: String(body.product_id ?? ""),
-      quantity: Number(body.quantity ?? 0),
-      person_name: personName,
-      person_role: personRole,
-      notes: detailParts.filter(Boolean).join(" · "),
-      location_label: String(body.location_label ?? "").trim(),
-      location_id: String(body.location_id ?? "").trim() || null,
-      inbound_kind: movementType === "entrada" ? inboundKind : null,
-      remito_fecha:
-        movementType === "entrada" && inboundKind === "proveedor"
-          ? String(body.remito_fecha ?? "") || null
-          : null,
-      remito_numero:
-        movementType === "entrada" && inboundKind === "proveedor"
-          ? String(body.remito_numero ?? "").trim()
-          : null,
-      remito_detalle:
-        movementType === "entrada" && inboundKind === "proveedor"
-          ? String(body.remito_detalle ?? "").trim()
-          : null,
-      outbound_kind: movementType === "salida" ? outboundKind : null,
-      cliente_nombre:
-        movementType === "salida" && outboundKind === "cliente"
-          ? String(body.cliente_nombre ?? "").trim()
-          : null,
-      movimiento_comentario: String(body.movimiento_comentario ?? "").trim() || null,
-    });
+    for (const item of items) {
+      await applyPackaging(item, "variant");
+      const quantity = quantityFromItem(item);
+      const detailParts: string[] = [];
+      if (movementType === "entrada") {
+        if (inboundKind === "proveedor") {
+          detailParts.push(remitoNotes(body) || "Ingreso de proveedor");
+        } else if (inboundKind === "inicial") {
+          detailParts.push("Ingreso inicial");
+        } else {
+          detailParts.push(String(body.movimiento_comentario ?? "").trim());
+        }
+      } else {
+        const labels: Record<string, string> = {
+          ferreteria: "Stock ferretería",
+          cliente: `Cliente: ${String(body.cliente_nombre ?? "").trim()}`,
+          sucursal: "Envío a otra sucursal",
+          consumo_interno: "Consumo interno",
+        };
+        detailParts.push(labels[outboundKind ?? ""] ?? outboundKind ?? "");
+        detailParts.push(String(body.movimiento_comentario ?? "").trim());
+      }
+
+      await registerMovement({
+        movement_type: movementType,
+        product_id: String(item.product_id ?? ""),
+        quantity,
+        person_name: resolvedName,
+        person_role: resolvedRole,
+        notes: detailParts.filter(Boolean).join(" · "),
+        location_label: String(body.location_label ?? item.location_label ?? "").trim(),
+        location_id:
+          String(body.location_id ?? item.location_id ?? "").trim() || null,
+        inbound_kind: movementType === "entrada" ? inboundKind : null,
+        proveedor_nombre:
+          movementType === "entrada" && inboundKind === "proveedor"
+            ? String(body.proveedor_nombre ?? "").trim() || null
+            : null,
+        remito_fecha:
+          movementType === "entrada" && inboundKind === "proveedor"
+            ? String(body.remito_fecha ?? "") || null
+            : null,
+        remito_numero:
+          movementType === "entrada" && inboundKind === "proveedor"
+            ? String(body.remito_numero ?? "").trim() || null
+            : null,
+        remito_detalle:
+          movementType === "entrada" && inboundKind === "proveedor"
+            ? String(body.remito_detalle ?? "").trim() || null
+            : null,
+        outbound_kind: movementType === "salida" ? outboundKind : null,
+        cliente_nombre:
+          movementType === "salida" && outboundKind === "cliente"
+            ? String(body.cliente_nombre ?? "").trim()
+            : null,
+        movimiento_comentario:
+          String(body.movimiento_comentario ?? "").trim() || null,
+      });
+    }
     return Response.json({ ok: true }, { status: 201 });
   } catch (error) {
     return Response.json(

@@ -53,9 +53,11 @@ Después podés abrir esa carpeta en Cursor o VS Code y trabajar contra el remot
 
 Sin `DATABASE_URL` el build puede usar PGlite, pero en Vercel lo persistente requiere Postgres.
 
-## Roles
+## Roles e inicio de sesión
 
-La app no implementa login propio: en hosting privado/equipo de Cursor usa la identidad firmada del visitante. Los roles de almacén viven en la tabla `app_roles`. Sin rol asignado (o visitante), la interfaz queda en solo lectura.
+La app tiene login propio con email y contraseña. En producción (Vercel) usa Postgres mediante `DATABASE_URL`. Al arrancar, si todavía no existe, se crea el administrador inicial y ese usuario puede crear más usuarios y asignar roles desde **Usuarios**.
+
+Los roles de almacén viven en `app_users` y se sincronizan con `app_roles`. Sin sesión, la interfaz pide iniciar sesión.
 
 ## Scripts
 

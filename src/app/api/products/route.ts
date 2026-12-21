@@ -1,10 +1,12 @@
 import { assertSameOriginMutation } from "@/lib/csrf";
-import { getSessionUser } from "@/lib/auth";
+import { getSessionUser, requireSessionUser } from "@/lib/auth";
 import { isProductPresentation } from "@/lib/presentation";
 import { canWrite } from "@/lib/roles";
 import { createProduct, listProducts } from "@/lib/warehouse";
 
 export async function GET(request: Request) {
+  const session = await requireSessionUser(request);
+  if (session.error) return session.error;
   const { searchParams } = new URL(request.url);
   const products = await listProducts(searchParams.get("q") ?? "");
   return Response.json(products, {
@@ -34,6 +36,9 @@ export async function POST(request: Request) {
         : null,
       content_unit: body.content_unit,
       content_amount: body.content_amount,
+      electrode_diameter: body.electrode_diameter,
+      electrode_type: body.electrode_type,
+      electrode_length_cm: body.electrode_length_cm,
       quick: body.quick === true,
       brand: String(body.brand ?? "").trim(),
       category: String(body.category ?? "").trim(),

@@ -3,7 +3,15 @@
 import { useEffect, useMemo, useState } from "react";
 import type { Product, WarehousePosition } from "@/lib/types";
 import type { SessionUser } from "@/lib/auth";
+import {
+  enteredQuantityToStock,
+  formatStock,
+  kgPerBox,
+  productChoiceLabel,
+  quantityFieldLabel,
+} from "@/lib/presentation";
 import { canWrite, ROLE_LABELS } from "@/lib/roles";
+import { MovementConfirmDialog } from "@/components/movement-confirm-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -39,6 +47,7 @@ export function WithdrawProduct({
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
   const [done, setDone] = useState<string | null>(null);
+  const [confirmOpen, setConfirmOpen] = useState(false);
 
   async function loadPositions() {
     setLoading(true);
@@ -133,17 +142,42 @@ export function WithdrawProduct({
     await loadPositions();
   }
 
-  async function withdraw() {
-    if (!pickupFrom) return;
-    const amount = Number(quantity);
-    if (!Number.isInteger(amount) || amount < 1) {
-      setError("La cantidad tiene que ser un entero mayor a 0");
-      return;
+  function stockQuantityFromInput(): number | null {
+    const entered = Number(quantity);
+    if (!Number.isInteger(entered) || entered < 1) {
+      setError(
+        kgPerBox(product) != null
+          ? "La cantidad de cajas tiene que ser un entero mayor a 0"
+          : "La cantidad tiene que ser un entero mayor a 0",
+      );
+      return null;
     }
+    const amount = enteredQuantityToStock(product, entered);
+    if (!Number.isInteger(amount) || amount < 1) {
+      setError("El total retirado tiene que ser un número entero");
+      return null;
+    }
+    return amount;
+  }
+
+  function requestWithdraw() {
+    if (!pickupFrom) return;
+    const amount = stockQuantityFromInput();
+    if (amount == null) return;
     if (amount > pickupFrom.quantity) {
       setError("No hay tanta cantidad en el lugar de retiro");
       return;
     }
+    setError(null);
+    setDone(null);
+    setConfirmOpen(true);
+  }
+
+  async function withdraw() {
+    if (!pickupFrom) return;
+    const amount = stockQuantityFromInput();
+    if (amount == null) return;
+    if (amount > pickupFrom.quantity) return;
     setPending(true);
     setError(null);
     setDone(null);
@@ -162,12 +196,14 @@ export function WithdrawProduct({
     const body = (await response.json()) as { error?: string };
     setPending(false);
     if (!response.ok) {
+      setConfirmOpen(false);
       setError(body.error ?? "No se pudo registrar el retiro");
       return;
     }
+    setConfirmOpen(false);
     onStockUpdated(product.stock - amount);
     setDone(
-      `Retiro registrado desde ${placeName(pickupFrom)}. Quedan ${pickupFrom.quantity - amount} en ese lugar.`,
+      `Retiro registrado desde ${placeName(pickupFrom)}. Quedan ${formatStock(product, pickupFrom.quantity - amount)} en ese lugar.`,
     );
     setQuantity("1");
     await loadPositions();
@@ -204,7 +240,7 @@ export function WithdrawProduct({
                 product.stock > 0 ? "text-[#1b7f3a]" : "text-[#c62828]"
               }`}
             >
-              {Math.max(0, product.stock)}
+              {formatStock(product, Math.max(0, product.stock))}
             </p>
           </div>
         </div>
@@ -237,7 +273,7 @@ export function WithdrawProduct({
                 <div>
                   <p className="font-medium text-[#0b1d22]">{placeName(position)}</p>
                   <p className="text-sm text-[#1f6f78]">
-                    {position.quantity} en este lugar
+                    {formatStock(product, position.quantity)} en este lugar
                     {position.pickupPriority != null
                       ? ` · prioridad ${position.pickupPriority}`
                       : ""}
@@ -279,7 +315,9 @@ export function WithdrawProduct({
               </p>
               <div className="flex flex-wrap items-end gap-3">
                 <div>
-                  <Label htmlFor="withdraw-qty">Cantidad</Label>
+                  <Label htmlFor="withdraw-qty">
+                    {quantityFieldLabel(product, "retirar")}
+                  </Label>
                   <Input
                     id="withdraw-qty"
                     inputMode="numeric"
@@ -287,8 +325,13 @@ export function WithdrawProduct({
                     onChange={(event) => setQuantity(event.target.value)}
                     className="w-28"
                   />
+                  {kgPerBox(product) != null ? (
+                    <p className="mt-1 text-xs text-[#5d7479]">
+                      Cada caja trae {kgPerBox(product)} kg
+                    </p>
+                  ) : null}
                 </div>
-                <Button type="button" disabled={pending} onClick={withdraw}>
+                <Button type="button" disabled={pending} onClick={requestWithdraw}>
                   Registrar retiro
                 </Button>
               </div>
@@ -309,6 +352,40 @@ export function WithdrawProduct({
       )}
       {error ? <p className="text-sm text-[#c45c26]">{error}</p> : null}
       {done ? <p className="text-sm text-[#1f6f78]">{done}</p> : null}
+      {pickupFrom ? (
+        <MovementConfirmDialog
+          open={confirmOpen}
+          title="Confirmar retiro"
+          pending={pending}
+          onOpenChange={setConfirmOpen}
+          onConfirm={withdraw}
+          lines={[
+            {
+              label: "Producto",
+              value: productChoiceLabel(product),
+            },
+            {
+              label: "Cantidad",
+              value: formatStock(
+                product,
+                enteredQuantityToStock(product, Number(quantity) || 0),
+              ),
+            },
+            { label: "Desde", value: placeName(pickupFrom) },
+            {
+              label: "Quedan en el lugar",
+              value: formatStock(
+                product,
+                Math.max(
+                  0,
+                  pickupFrom.quantity -
+                    enteredQuantityToStock(product, Number(quantity) || 0),
+                ),
+              ),
+            },
+          ]}
+        />
+      ) : null}
     </div>
   );
 }

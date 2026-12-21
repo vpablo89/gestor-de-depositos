@@ -1,6 +1,9 @@
+import { requireSessionUser } from "@/lib/auth";
 import { getMetrics } from "@/lib/warehouse";
 
 export async function GET(request: Request) {
+  const session = await requireSessionUser(request);
+  if (session.error) return session.error;
   const { searchParams } = new URL(request.url);
   const to = searchParams.get("to") ?? new Date().toISOString();
   const from =

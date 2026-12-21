@@ -2,7 +2,7 @@
 export const LABELS = {
   code: { en: "Code", es: "Código" },
   description: { en: "Description", es: "Descripción" },
-  stock: { en: "Stock", es: "Existencias" },
+  stock: { en: "Stock", es: "Stock" },
   brand: { en: "Brand", es: "Marca" },
   category: { en: "Category", es: "Categoría" },
   weight: { en: "Weight", es: "Peso" },

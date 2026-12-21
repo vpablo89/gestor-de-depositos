@@ -4,8 +4,11 @@ import { useEffect, useState } from "react";
 import { format } from "date-fns";
 import { es } from "date-fns/locale";
 import type { Movement, Product } from "@/lib/types";
+import { formatStock } from "@/lib/presentation";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 
 type HistoryItem = Movement & { product: Product };
 type Filter = "todos" | "entrada" | "salida" | "interno";
@@ -30,6 +33,12 @@ export function MovementHistory() {
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [proveedor, setProveedor] = useState("");
+  const [remitoFecha, setRemitoFecha] = useState("");
+  const [remitoDetalle, setRemitoDetalle] = useState("");
+  const [savingRemito, setSavingRemito] = useState(false);
+  const [reloadKey, setReloadKey] = useState(0);
   const pageSize = 15;
   const pages = Math.max(1, Math.ceil(total / pageSize));
 
@@ -63,7 +72,7 @@ export function MovementHistory() {
     return () => {
       cancelled = true;
     };
-  }, [filter, page]);
+  }, [filter, page, reloadKey]);
 
   return (
     <section className="space-y-4 rounded-3xl border border-[#d7e4e7] bg-white p-5">
@@ -115,13 +124,121 @@ export function MovementHistory() {
                   {item.product.description_es}
                 </p>
                 <p className="text-xs text-[#5d7479]">
-                  {item.product.code} · {item.quantity} u. · {item.person_name}
+                  {item.product.code} · {formatStock(item.product, item.quantity)} ·{" "}
+                  {item.person_name}
                 </p>
                 <p className="mt-1 text-sm text-[#5d7479]">
                   {item.movement_type === "interno"
                     ? `${item.source_location_label ?? "—"} → ${item.dest_location_label ?? "—"}`
                     : item.location_label || "—"}
                 </p>
+                {item.inbound_kind === "inicial" ? (
+                  <p className="mt-1 text-xs text-[#5d7479]">Ingreso inicial</p>
+                ) : null}
+                {item.inbound_kind === "proveedor" ? (
+                  <p className="mt-1 text-xs text-[#5d7479]">
+                    {[
+                      item.proveedor_nombre
+                        ? `Proveedor ${item.proveedor_nombre}`
+                        : "Remito pendiente",
+                      item.remito_fecha,
+                      item.remito_detalle,
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")}
+                  </p>
+                ) : null}
+                {item.inbound_kind === "proveedor" &&
+                (!item.proveedor_nombre ||
+                  !item.remito_fecha ||
+                  !item.remito_detalle) ? (
+                  editingId === item.id ? (
+                    <div className="mt-3 space-y-2 rounded-2xl bg-[#f7fbfc] p-3">
+                      <div className="space-y-1.5">
+                        <Label htmlFor={`proveedor-${item.id}`}>
+                          Nombre del proveedor
+                        </Label>
+                        <Input
+                          id={`proveedor-${item.id}`}
+                          value={proveedor}
+                          onChange={(event) => setProveedor(event.target.value)}
+                        />
+                      </div>
+                      <div className="space-y-1.5">
+                        <Label htmlFor={`fecha-${item.id}`}>Fecha del remito</Label>
+                        <Input
+                          id={`fecha-${item.id}`}
+                          type="date"
+                          value={remitoFecha}
+                          onChange={(event) => setRemitoFecha(event.target.value)}
+                        />
+                      </div>
+                      <div className="space-y-1.5">
+                        <Label htmlFor={`detalle-${item.id}`}>
+                          Detalle del remito
+                        </Label>
+                        <Input
+                          id={`detalle-${item.id}`}
+                          value={remitoDetalle}
+                          onChange={(event) => setRemitoDetalle(event.target.value)}
+                        />
+                      </div>
+                      <Button
+                        type="button"
+                        disabled={savingRemito}
+                        onClick={() => {
+                          setSavingRemito(true);
+                          fetch("/api/movements", {
+                            method: "PATCH",
+                            headers: { "content-type": "application/json" },
+                            body: JSON.stringify({
+                              id: item.id,
+                              proveedor_nombre: proveedor,
+                              remito_fecha: remitoFecha,
+                              remito_detalle: remitoDetalle,
+                            }),
+                          })
+                            .then(async (response) => {
+                              const body = (await response.json()) as {
+                                error?: string;
+                              };
+                              if (!response.ok) {
+                                throw new Error(
+                                  body.error ?? "No se pudo guardar el remito",
+                                );
+                              }
+                              setEditingId(null);
+                              setReloadKey((current) => current + 1);
+                            })
+                            .catch((reason: unknown) => {
+                              setError(
+                                reason instanceof Error
+                                  ? reason.message
+                                  : "No se pudo guardar el remito",
+                              );
+                            })
+                            .finally(() => setSavingRemito(false));
+                        }}
+                      >
+                        Guardar remito
+                      </Button>
+                    </div>
+                  ) : (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      className="mt-2"
+                      onClick={() => {
+                        setEditingId(item.id);
+                        setProveedor(item.proveedor_nombre ?? "");
+                        setRemitoFecha(item.remito_fecha ?? "");
+                        setRemitoDetalle(item.remito_detalle ?? "");
+                      }}
+                    >
+                      Completar remito
+                    </Button>
+                  )
+                ) : null}
               </div>
               <div className="text-right">
                 <Badge

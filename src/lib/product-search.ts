@@ -37,6 +37,9 @@ export function productSearchHaystack(product: Product): string {
     product.detail,
     product.brand,
     product.category,
+    product.electrode_type,
+    product.electrode_diameter == null ? "" : String(product.electrode_diameter),
+    product.content_amount == null ? "" : String(product.content_amount),
   ].join(" ");
 }
 

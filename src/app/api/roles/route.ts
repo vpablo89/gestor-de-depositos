@@ -1,9 +1,12 @@
 import { assertSameOriginMutation } from "@/lib/csrf";
-import { getSessionUser } from "@/lib/auth";
+import { requireSessionUser } from "@/lib/auth";
 import { canManageUsers, isAppRole } from "@/lib/roles";
 import { listRoles, upsertRole } from "@/lib/warehouse";
 
-export async function GET() {
+export async function GET(request: Request) {
+  const session = await requireSessionUser(request);
+  if (session.error) return session.error;
+
   const roles = await listRoles();
   return Response.json(roles, {
     headers: { "cache-control": "private, no-store" },
@@ -14,8 +17,9 @@ export async function POST(request: Request) {
   const blocked = assertSameOriginMutation(request);
   if (blocked) return blocked;
 
-  const user = await getSessionUser(request);
-  if (!canManageUsers(user.role)) {
+  const session = await requireSessionUser(request);
+  if (session.error) return session.error;
+  if (!canManageUsers(session.user.role)) {
     return Response.json({ error: "Sin permiso para gestionar roles" }, { status: 403 });
   }
 

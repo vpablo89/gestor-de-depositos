@@ -5,11 +5,25 @@ export type AppRole =
   | "operario"
   | "lectura";
 
+export type AppUser = {
+  id: string;
+  email: string;
+  display_name: string;
+  role: AppRole;
+  created_at: string;
+};
+
 export type MovementType = "entrada" | "salida" | "interno";
 
 export type ShelfKind = "standard" | "aerial";
 
-export type ProductPresentation = "caja" | "bolsa" | "lata" | "balde" | "bidon";
+export type ProductPresentation =
+  | "caja"
+  | "bolsa"
+  | "lata"
+  | "balde"
+  | "bidon"
+  | "tambor";
 
 export type PresentationUnit = "unidades" | "kg" | "litros";
 
@@ -25,6 +39,9 @@ export type Product = {
   presentation: ProductPresentation | null;
   content_unit: PresentationUnit | null;
   content_amount: number | null;
+  electrode_diameter: number | null;
+  electrode_type: string;
+  electrode_length_cm: number | null;
   weight_kg: number | null;
   width_cm: number | null;
   height_cm: number | null;
@@ -83,7 +100,7 @@ export type ShelfItem = {
   quantity: number;
 };
 
-export type InboundKind = "proveedor" | "otro";
+export type InboundKind = "proveedor" | "inicial" | "otro";
 export type OutboundKind =
   | "ferreteria"
   | "cliente"
@@ -119,9 +136,11 @@ export type Movement = {
   dest_location_label: string | null;
   created_at: string;
   inbound_kind: InboundKind | null;
+  proveedor_nombre: string | null;
   remito_fecha: string | null;
   remito_numero: string | null;
   remito_detalle: string | null;
+  related_movement_id: string | null;
   outbound_kind: OutboundKind | null;
   cliente_nombre: string | null;
   movimiento_comentario: string | null;

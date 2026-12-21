@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import {
   Boxes,
   LayoutDashboard,
@@ -11,11 +11,14 @@ import {
   ArrowLeftRight,
   ChartColumnIncreasing,
   Warehouse,
+  Users,
+  LogOut,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { SessionUser } from "@/lib/auth";
-import { ROLE_LABELS } from "@/lib/roles";
+import { canManageUsers, ROLE_LABELS } from "@/lib/roles";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 
 const NAV = [
   { href: "/", label: "Panel", icon: LayoutDashboard },
@@ -36,6 +39,16 @@ export function AppShell({
   children: React.ReactNode;
 }) {
   const pathname = usePathname();
+  const router = useRouter();
+  const nav = canManageUsers(user.role)
+    ? [...NAV, { href: "/usuarios", label: "Usuarios", icon: Users }]
+    : NAV;
+
+  async function logout() {
+    await fetch("/api/auth/logout", { method: "POST" });
+    router.replace("/login");
+    router.refresh();
+  }
 
   return (
     <div className="min-h-full">
@@ -64,10 +77,20 @@ export function AppShell({
             <span className="hidden text-sm text-teal-100/80 sm:inline">
               {user.name}
             </span>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={() => void logout()}
+              className="text-teal-50 hover:bg-white/10 hover:text-white"
+            >
+              <LogOut className="h-4 w-4" />
+              Salir
+            </Button>
           </div>
         </div>
         <nav className="mx-auto flex max-w-7xl gap-1 overflow-x-auto px-2 pb-2 sm:px-6">
-          {NAV.map((item) => {
+          {nav.map((item) => {
             const active =
               item.href === "/"
                 ? pathname === "/"

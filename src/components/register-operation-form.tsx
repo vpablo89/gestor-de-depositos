@@ -3,8 +3,16 @@
 import { useEffect, useMemo, useState } from "react";
 import type { Product, WarehousePosition } from "@/lib/types";
 import type { SessionUser } from "@/lib/auth";
-import { formatPresentation } from "@/lib/presentation";
+import {
+  enteredQuantityToStock,
+  formatPresentation,
+  formatStock,
+  kgPerBox,
+  productChoiceLabel,
+  quantityFieldLabel,
+} from "@/lib/presentation";
 import { canWrite, ROLE_LABELS } from "@/lib/roles";
+import { MovementConfirmDialog } from "@/components/movement-confirm-dialog";
 import { NewProductDialog } from "@/components/new-product-dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -16,9 +24,11 @@ import {
   productSearchReady,
 } from "@/lib/product-search";
 
-function placeName(position: WarehousePosition) {
+function placeName(position: WarehousePosition, product?: Product | null) {
   const stock =
-    position.quantity > 0 ? ` · ${position.quantity} u.` : "";
+    position.quantity > 0
+      ? ` · ${product ? formatStock(product, position.quantity) : `${position.quantity} u.`}`
+      : "";
   return `${position.group} · ${position.label}${stock}`;
 }
 
@@ -44,6 +54,7 @@ export function RegisterOperationForm({
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
+  const [confirmOpen, setConfirmOpen] = useState(false);
   const [createdProducts, setCreatedProducts] = useState<Product[]>([]);
   const [createOpen, setCreateOpen] = useState(false);
 
@@ -96,14 +107,32 @@ export function RegisterOperationForm({
     setError(null);
   }
 
-  async function submit() {
+  function locationName(id: string) {
+    const pallet = newPallet.trim();
+    if (pallet && id === `playa:${pallet}`) {
+      return `Playa · Pallet ${pallet}`;
+    }
+    const position = positions.find((item) => item.id === id);
+    return position ? placeName(position, product) : id;
+  }
+
+  function requestSubmit() {
     if (!product) {
       setError("Elegí un producto");
       return;
     }
-    const amount = Number(quantity);
+    const entered = Number(quantity);
+    if (!Number.isInteger(entered) || entered < 1) {
+      setError(
+        kgPerBox(product) != null
+          ? "La cantidad de cajas tiene que ser un entero mayor a 0"
+          : "La cantidad tiene que ser un entero mayor a 0",
+      );
+      return;
+    }
+    const amount = enteredQuantityToStock(product, entered);
     if (!Number.isInteger(amount) || amount < 1) {
-      setError("La cantidad tiene que ser un entero mayor a 0");
+      setError("El total tiene que ser un número entero");
       return;
     }
     const pallet = newPallet.trim();
@@ -116,6 +145,21 @@ export function RegisterOperationForm({
       setError("Elegí el lugar de origen");
       return;
     }
+    setError(null);
+    setDone(null);
+    setConfirmOpen(true);
+  }
+
+  async function submit() {
+    if (!product) return;
+    const entered = Number(quantity);
+    if (!Number.isInteger(entered) || entered < 1) return;
+    const amount = enteredQuantityToStock(product, entered);
+    if (!Number.isInteger(amount) || amount < 1) return;
+    const pallet = newPallet.trim();
+    const destination = pallet ? `playa:${pallet}` : toId;
+    if (!destination) return;
+    if (kind === "interno" && !fromId) return;
     setPending(true);
     setError(null);
     setDone(null);
@@ -144,9 +188,11 @@ export function RegisterOperationForm({
     const body = (await response.json()) as { error?: string };
     setPending(false);
     if (!response.ok) {
+      setConfirmOpen(false);
       setError(body.error ?? "No se pudo registrar");
       return;
     }
+    setConfirmOpen(false);
     if (kind === "ingreso") {
       onStockChange?.(product.id, product.stock + amount);
     }
@@ -269,14 +315,26 @@ export function RegisterOperationForm({
           </ul>
         ) : null}
       </div>
-      <div className="w-32">
-        <Label htmlFor="register-qty">Cantidad</Label>
+      <div className="w-40">
+        <Label htmlFor="register-qty">
+          {product
+            ? quantityFieldLabel(
+                product,
+                kind === "ingreso" ? "ingresar" : "mover",
+              )
+            : "Cantidad"}
+        </Label>
         <Input
           id="register-qty"
           inputMode="numeric"
           value={quantity}
           onChange={(event) => setQuantity(event.target.value)}
         />
+        {product && kgPerBox(product) != null ? (
+          <p className="mt-1 text-xs text-[#5d7479]">
+            Cada caja trae {kgPerBox(product)} kg
+          </p>
+        ) : null}
       </div>
       {kind === "interno" ? (
         <div>
@@ -290,7 +348,7 @@ export function RegisterOperationForm({
             <option value="">Elegí un lugar con stock</option>
             {occupied.map((position) => (
               <option key={position.id} value={position.id}>
-                {placeName(position)}
+                {placeName(position, product)}
               </option>
             ))}
           </select>
@@ -307,11 +365,11 @@ export function RegisterOperationForm({
           className="h-10 w-full rounded-xl border border-[#d7e4e7] bg-white px-3 text-sm"
         >
           <option value="">Elegí rack, estantería o playa</option>
-          {positions.map((position) => (
-            <option key={position.id} value={position.id}>
-              {placeName(position)}
-            </option>
-          ))}
+            {positions.map((position) => (
+              <option key={position.id} value={position.id}>
+                {placeName(position, product)}
+              </option>
+            ))}
         </select>
       </div>
       <div>
@@ -324,11 +382,48 @@ export function RegisterOperationForm({
           placeholder="Si lo completás, el destino es este pallet"
         />
       </div>
-      <Button type="button" disabled={pending} onClick={submit}>
+      <Button type="button" disabled={pending} onClick={requestSubmit}>
         Registrar
       </Button>
       {error ? <p className="text-sm text-[#c45c26]">{error}</p> : null}
       {done ? <p className="text-sm text-[#1f6f78]">{done}</p> : null}
+      {product ? (
+        <MovementConfirmDialog
+          open={confirmOpen}
+          title={
+            kind === "ingreso" ? "Confirmar ingreso" : "Confirmar movimiento interno"
+          }
+          pending={pending}
+          onOpenChange={setConfirmOpen}
+          onConfirm={submit}
+          lines={[
+            {
+              label: "Tipo",
+              value: kind === "ingreso" ? "Ingreso" : "Movimiento interno",
+            },
+            {
+              label: "Producto",
+              value: productChoiceLabel(product),
+            },
+            {
+              label: "Cantidad",
+              value: formatStock(
+                product,
+                enteredQuantityToStock(product, Number(quantity) || 0),
+              ),
+            },
+            ...(kind === "interno"
+              ? [{ label: "Origen", value: locationName(fromId) }]
+              : []),
+            {
+              label: "Destino",
+              value: locationName(
+                newPallet.trim() ? `playa:${newPallet.trim()}` : toId,
+              ),
+            },
+          ]}
+        />
+      ) : null}
       <NewProductDialog
         open={createOpen}
         initialName={productSearchReady(query) ? query.trim() : ""}

@@ -4,7 +4,12 @@ import { useEffect, useMemo, useState, useTransition } from "react";
 import { createPortal } from "react-dom";
 import type { Product, WarehousePosition } from "@/lib/types";
 import type { SessionUser } from "@/lib/auth";
+import { productChoiceLabel } from "@/lib/presentation";
 import { canWrite, ROLE_LABELS } from "@/lib/roles";
+import {
+  MovementConfirmDialog,
+  type MovementDetailLine,
+} from "@/components/movement-confirm-dialog";
 import { ProductEditorDialog } from "@/components/product-editor-dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -27,6 +32,20 @@ type ToastMessage = {
   title: string;
   body: string;
 };
+
+type PendingMovement = {
+  lines: MovementDetailLine[];
+  locationLabel: string;
+  total: number;
+  body: Record<string, unknown>;
+};
+
+const OUTBOUND_LABEL = {
+  ferreteria: "Stock de la ferretería",
+  cliente: "Cliente",
+  sucursal: "Envío a otra sucursal",
+  consumo_interno: "Consumo interno",
+} as const;
 
 function positiveInt(value: string): number | null {
   if (!/^\d+$/.test(value.trim())) return null;
@@ -75,13 +94,16 @@ export function ProductMovementForm({
   const [palletNumber, setPalletNumber] = useState("");
   const [operators, setOperators] = useState<Operator[]>([]);
   const [personSub, setPersonSub] = useState(user.sub ?? "");
-  const [inboundKind, setInboundKind] = useState<"proveedor" | "otro">(
-    "proveedor",
-  );
+  const [inboundKind, setInboundKind] = useState<
+    "proveedor" | "inicial" | "otro"
+  >("proveedor");
   const [outboundKind, setOutboundKind] = useState<
     "ferreteria" | "cliente" | "sucursal" | "consumo_interno"
   >("ferreteria");
   const [refreshKey, setRefreshKey] = useState(0);
+  const [pendingMovement, setPendingMovement] = useState<PendingMovement | null>(
+    null,
+  );
 
   const boxCount = positiveInt(boxes);
   const unitsPerBox = positiveInt(perBox);
@@ -249,76 +271,140 @@ export function ProductMovementForm({
           : undefined
       : placePositions.find((position) => position.id === locationId);
 
+  function textField(formData: FormData, name: string) {
+    const value = formData.get(name);
+    return typeof value === "string" ? value.trim() : "";
+  }
+
   function onSubmit(formData: FormData) {
+    setError(null);
+
+    if (total == null || total > 1_000_000) {
+      setError(
+        inBoxes
+          ? "Ingresá la cantidad de cajas y la cantidad por caja"
+          : "Ingresá la cantidad total",
+      );
+      return;
+    }
+    if (!selectedPosition) {
+      setError(
+        selectedPlace?.kind === "playa"
+          ? "Ingresá el número de pallet"
+          : movementType === "entrada"
+            ? "Elegí el lugar y después la posición"
+            : "No hay ubicaciones con este producto para seleccionar",
+      );
+      return;
+    }
+
+    const locationLabel = `${selectedPosition.group} · ${selectedPosition.label}`;
+    const comment = textField(formData, "movimiento_comentario");
+    const cliente = textField(formData, "cliente_nombre");
+    const remitoNumero = textField(formData, "remito_numero");
+    const remitoFecha = textField(formData, "remito_fecha");
+    const remitoDetalle = textField(formData, "remito_detalle");
+    const proveedorNombre = textField(formData, "proveedor_nombre");
+    const lines: MovementDetailLine[] = [
+      {
+        label: "Tipo",
+        value: movementType === "entrada" ? "Entrada" : "Salida",
+      },
+      {
+        label: "Producto",
+        value: productChoiceLabel(product),
+      },
+      { label: "Cantidad", value: String(total) },
+      { label: "Lugar", value: locationLabel },
+      { label: "Persona", value: selectedPerson.display_name },
+    ];
+    if (movementType === "entrada") {
+      lines.push({
+        label: "Ingreso",
+        value:
+          inboundKind === "proveedor"
+            ? "Ingreso de proveedor"
+            : inboundKind === "inicial"
+              ? "Ingreso inicial"
+              : "Otro tipo de ingreso",
+      });
+      if (proveedorNombre) {
+        lines.push({ label: "Proveedor", value: proveedorNombre });
+      }
+      if (remitoNumero) lines.push({ label: "Remito", value: remitoNumero });
+      if (remitoFecha) lines.push({ label: "Fecha del remito", value: remitoFecha });
+      if (remitoDetalle) lines.push({ label: "Detalle", value: remitoDetalle });
+    } else {
+      lines.push({
+        label: "Destino",
+        value: OUTBOUND_LABEL[outboundKind],
+      });
+      if (cliente) lines.push({ label: "Cliente", value: cliente });
+    }
+    if (comment) lines.push({ label: "Comentarios", value: comment });
+
+    setPendingMovement({
+      lines,
+      locationLabel,
+      total,
+      body: {
+        movement_type: movementType,
+        product_id: product.id,
+        quantity: total,
+        person_name: selectedPerson.display_name,
+        person_role: selectedPerson.role_label,
+        person_sub: selectedPerson.identity_sub,
+        location_id: selectedPosition.id,
+        location_label: locationLabel,
+        inbound_kind: movementType === "entrada" ? inboundKind : null,
+        proveedor_nombre: formData.get("proveedor_nombre"),
+        remito_fecha: formData.get("remito_fecha"),
+        remito_numero: formData.get("remito_numero"),
+        remito_detalle: formData.get("remito_detalle"),
+        outbound_kind: movementType === "salida" ? outboundKind : null,
+        cliente_nombre: formData.get("cliente_nombre"),
+        movimiento_comentario: formData.get("movimiento_comentario"),
+      },
+    });
+  }
+
+  function confirmMovement() {
+    if (!pendingMovement) return;
+    const current = pendingMovement;
     startTransition(async () => {
       setError(null);
-
-      if (total == null || total > 1_000_000) {
-        setError(
-          inBoxes
-            ? "Ingresá la cantidad de cajas y la cantidad por caja"
-            : "Ingresá la cantidad total",
-        );
-        return;
-      }
-      if (!selectedPosition) {
-        setError(
-          selectedPlace?.kind === "playa"
-            ? "Ingresá el número de pallet"
-            : movementType === "entrada"
-              ? "Elegí el lugar y después la posición"
-              : "No hay ubicaciones con este producto para seleccionar",
-        );
-        return;
-      }
-
-      const locationLabel = `${selectedPosition.group} · ${selectedPosition.label}`;
       const res = await fetch("/api/movements", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          movement_type: movementType,
-          product_id: product.id,
-          quantity: total,
-          person_name: selectedPerson.display_name,
-          person_role: selectedPerson.role_label,
-          person_sub: selectedPerson.identity_sub,
-          location_id: selectedPosition.id,
-          location_label: locationLabel,
-          inbound_kind: movementType === "entrada" ? inboundKind : null,
-          remito_fecha: formData.get("remito_fecha"),
-          remito_numero: formData.get("remito_numero"),
-          remito_detalle: formData.get("remito_detalle"),
-          outbound_kind: movementType === "salida" ? outboundKind : null,
-          cliente_nombre: formData.get("cliente_nombre"),
-          movimiento_comentario: formData.get("movimiento_comentario"),
-        }),
+        body: JSON.stringify(current.body),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
+        setPendingMovement(null);
         setError(data.error || "No se pudo registrar el movimiento");
         return;
       }
       const nextStock =
         movementType === "entrada"
-          ? product.stock + total
-          : product.stock - total;
+          ? product.stock + current.total
+          : product.stock - current.total;
       onDone(nextStock);
       setBoxes("1");
       setPerBox("1");
       setTotalInput("1");
       setInBoxes(false);
       setRefreshKey((value) => value + 1);
-      const units = countLabel(total, "unidad", "unidades");
+      setPendingMovement(null);
+      const units = countLabel(current.total, "unidad", "unidades");
       if (movementType === "entrada") {
         setToast({
           title: "Producto agregado",
-          body: `Se ${total === 1 ? "agregó" : "agregaron"} ${units} de ${product.description_es} en ${locationLabel}.`,
+          body: `Se ${current.total === 1 ? "agregó" : "agregaron"} ${units} de ${product.description_es} en ${current.locationLabel}.`,
         });
       } else {
         setToast({
           title: "Salida registrada",
-          body: `Se registró la salida de ${units} de ${product.description_es} desde ${locationLabel}.`,
+          body: `Se registró la salida de ${units} de ${product.description_es} desde ${current.locationLabel}.`,
         });
       }
     });
@@ -381,8 +467,7 @@ export function ProductMovementForm({
                         {item.description_es}
                       </span>
                       <span className="block text-xs text-[#5d7479]">
-                        {item.numeric_code} · {item.brand || "Sin marca"} ·{" "}
-                        {item.category || "Sin rubro"}
+                        {productChoiceLabel(item)}
                       </span>
                     </span>
                     <span className="shrink-0 text-xs text-[#1f6f78]">
@@ -397,7 +482,7 @@ export function ProductMovementForm({
         <p className="text-sm text-[#5d7479]">
           Seleccionado:{" "}
           <span className="font-medium text-[#0b1d22]">
-            {product.numeric_code} · {product.description_es}
+            {productChoiceLabel(product)}
           </span>
         </p>
       </div>
@@ -664,16 +749,32 @@ export function ProductMovementForm({
               value={inboundKind}
               onChange={(e) =>
                 setInboundKind(
-                  e.target.value === "otro" ? "otro" : "proveedor",
+                  e.target.value === "otro"
+                    ? "otro"
+                    : e.target.value === "inicial"
+                      ? "inicial"
+                      : "proveedor",
                 )
               }
             >
+              <option value="inicial">Ingreso inicial</option>
               <option value="proveedor">Ingreso de proveedor (remito)</option>
               <option value="otro">Otro tipo de ingreso</option>
             </select>
           </div>
           {inboundKind === "proveedor" ? (
             <div className="grid gap-3 sm:grid-cols-2">
+              <p className="text-xs text-[#5d7479] sm:col-span-2">
+                Los datos del remito son opcionales y se pueden completar después.
+              </p>
+              <div className="space-y-1.5 sm:col-span-2">
+                <Label htmlFor="proveedor_nombre">Nombre del proveedor</Label>
+                <Input
+                  id="proveedor_nombre"
+                  name="proveedor_nombre"
+                  placeholder="Proveedor"
+                />
+              </div>
               <div className="space-y-1.5">
                 <Label htmlFor="remito_fecha">Fecha del remito</Label>
                 <Input id="remito_fecha" name="remito_fecha" type="date" />
@@ -684,11 +785,10 @@ export function ProductMovementForm({
                   id="remito_numero"
                   name="remito_numero"
                   placeholder="Ej: R-45821"
-                  required
                 />
               </div>
               <div className="space-y-1.5 sm:col-span-2">
-                <Label htmlFor="remito_detalle">Detalle de la mercadería</Label>
+                <Label htmlFor="remito_detalle">Detalle del remito</Label>
                 <Input
                   id="remito_detalle"
                   name="remito_detalle"
@@ -761,6 +861,16 @@ export function ProductMovementForm({
       >
         {pending ? "Guardando…" : "Registrar movimiento"}
       </Button>
+      <MovementConfirmDialog
+        open={pendingMovement != null}
+        title="Confirmar movimiento"
+        lines={pendingMovement?.lines ?? []}
+        pending={pending}
+        onConfirm={confirmMovement}
+        onOpenChange={(open) => {
+          if (!open) setPendingMovement(null);
+        }}
+      />
       {toast
         ? createPortal(
             <div

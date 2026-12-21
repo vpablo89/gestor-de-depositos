@@ -54,8 +54,9 @@ async function assignNumericCodes(): Promise<void> {
     }
   }
 
+  await sql("drop index if exists idx_products_numeric_code");
   await sql(
-    "create unique index if not exists idx_products_numeric_code on products (numeric_code)",
+    "create index if not exists idx_products_numeric_code on products (numeric_code)",
   );
   await sql(
     "alter table products drop constraint if exists products_numeric_code_format",

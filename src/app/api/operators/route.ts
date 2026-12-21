@@ -1,9 +1,11 @@
-import { getSessionUser } from "@/lib/auth";
+import { requireSessionUser } from "@/lib/auth";
 import { canWrite, ROLE_LABELS } from "@/lib/roles";
 import { listRoles } from "@/lib/warehouse";
 
 export async function GET(request: Request) {
-  const user = await getSessionUser(request);
+  const session = await requireSessionUser(request);
+  if (session.error) return session.error;
+  const user = session.user;
   if (!canWrite(user.role)) {
     return Response.json({ error: "Sin permiso" }, { status: 403 });
   }

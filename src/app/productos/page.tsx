@@ -4,6 +4,7 @@ import { PageFrame } from "@/components/page-frame";
 import { CatalogSearch } from "@/components/catalog-search";
 import { ProductCreateForm } from "@/components/product-create-form";
 import { getSessionUser } from "@/lib/auth";
+import { canWrite } from "@/lib/roles";
 import { listProducts } from "@/lib/warehouse";
 
 async function ProductsContent({
@@ -30,7 +31,8 @@ async function ProductsContent({
         </h1>
         <p className="max-w-2xl text-[#5d7479]">
           Código, descripción bilingüe, stock, medidas, peso, detalles físicos y
-          foto de cada ítem.
+          foto de cada ítem. Con permiso de escritura se puede editar cada
+          producto.
         </p>
       </header>
 
@@ -38,6 +40,7 @@ async function ProductsContent({
         products={products}
         initialQuery={params.q ?? ""}
         lang={lang}
+        canEdit={canWrite(user.role)}
       />
 
       <ProductCreateForm user={user} />

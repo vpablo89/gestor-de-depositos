@@ -1,15 +1,20 @@
 "use client";
 
 import type { Product } from "@/lib/types";
+import { formatElectrode } from "@/lib/electrodes";
+import { describeStock, formatPresentation } from "@/lib/presentation";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { t } from "@/lib/labels";
 
 export function ProductCard({
   product,
   lang = "es",
+  onEdit,
 }: {
   product: Product;
   lang?: "es" | "en";
+  onEdit?: (product: Product) => void;
 }) {
   const description =
     lang === "es" ? product.description_es : product.description_en;
@@ -23,6 +28,8 @@ export function ProductCard({
     product.expiry_date &&
     new Date(product.expiry_date).getTime() - Date.now() <
       60 * 24 * 60 * 60 * 1000;
+  const stock = describeStock(product);
+  const packing = formatPresentation(product);
 
   return (
     <article className="group overflow-hidden rounded-3xl border border-[#d7e4e7] bg-white shadow-[0_12px_40px_rgba(11,29,34,0.06)] transition duration-300 hover:-translate-y-1 hover:shadow-[0_20px_50px_rgba(11,29,34,0.12)]">
@@ -50,9 +57,17 @@ export function ProductCard({
           <p className="text-sm text-[#5d7479]">{altDescription}</p>
         </div>
         <dl className="grid grid-cols-2 gap-2 text-sm">
-          <div>
+          <div className="col-span-2">
             <dt className="text-[#7a9095]">{t("stock", lang)}</dt>
-            <dd className="font-medium text-[#0b1d22]">{product.stock}</dd>
+            <dd className="font-medium text-[#0b1d22]">
+              {stock.packages ? <p>{stock.packages}</p> : null}
+              {stock.perPackage ? (
+                <p className="text-sm font-normal text-[#1f6f78]">
+                  {stock.perPackage}
+                </p>
+              ) : null}
+              <p>{stock.total}</p>
+            </dd>
           </div>
           <div>
             <dt className="text-[#7a9095]">{t("brand", lang)}</dt>
@@ -71,12 +86,28 @@ export function ProductCard({
             </dd>
           </div>
         </dl>
+        {formatElectrode(product) ? (
+          <p className="text-xs text-[#1f6f78]">{formatElectrode(product)}</p>
+        ) : null}
+        {packing && !stock.perPackage ? (
+          <p className="text-xs text-[#1f6f78]">{packing}</p>
+        ) : null}
         <p className="text-xs leading-relaxed text-[#5d7479]">
           <span className="font-medium text-[#1f6f78]">
             {t("physical", lang)}:{" "}
           </span>
           {product.physical_details || "Sin detalles"}
         </p>
+        {onEdit ? (
+          <Button
+            type="button"
+            variant="outline"
+            className="w-full"
+            onClick={() => onEdit(product)}
+          >
+            Editar
+          </Button>
+        ) : null}
       </div>
     </article>
   );

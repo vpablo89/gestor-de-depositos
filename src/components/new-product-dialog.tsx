@@ -2,12 +2,18 @@
 
 import { useEffect, useState, type FormEvent } from "react";
 import {
+  DEFAULT_ELECTRODE_LENGTH_CM,
+  ELECTRODE_DIAMETERS,
+  formatElectrodeDiameter,
+  isElectrodeText,
+} from "@/lib/electrodes";
+import {
   BAG_UNITS,
   BOX_UNITS,
-  BUCKET_LITERS,
   CAN_LITERS,
-  JERRYCAN_LITERS,
+  CONTAINER_UNITS,
   PRESENTATIONS,
+  TAMBOR_LITERS,
   presentationDetails,
 } from "@/lib/presentation";
 import type { PresentationUnit, Product, ProductPresentation } from "@/lib/types";
@@ -82,8 +88,14 @@ export function NewProductDialog({
   const [presentation, setPresentation] = useState<ProductPresentation | "">("");
   const [contentUnit, setContentUnit] = useState<PresentationUnit | "">("");
   const [contentAmount, setContentAmount] = useState("");
+  const [electrodeDiameter, setElectrodeDiameter] = useState("");
+  const [electrodeType, setElectrodeType] = useState("");
+  const [electrodeLength, setElectrodeLength] = useState(
+    String(DEFAULT_ELECTRODE_LENGTH_CM),
+  );
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
+  const electrode = isElectrodeText(name, category);
 
   useEffect(() => {
     if (!open) return;
@@ -93,13 +105,21 @@ export function NewProductDialog({
     setPresentation("");
     setContentUnit("");
     setContentAmount("");
+    setElectrodeDiameter("");
+    setElectrodeType("");
+    setElectrodeLength(String(DEFAULT_ELECTRODE_LENGTH_CM));
     setError(null);
   }, [open, initialName]);
 
   function choosePresentation(next: ProductPresentation) {
     setPresentation(next);
     setContentAmount("");
-    setContentUnit(next === "lata" || next === "balde" || next === "bidon" ? "litros" : "");
+    setContentUnit(
+      next === "lata" || next === "tambor"
+        ? "litros"
+        : "",
+    );
+    if (next === "tambor") setContentAmount(String(TAMBOR_LITERS));
     setError(null);
   }
 
@@ -117,13 +137,19 @@ export function NewProductDialog({
       setError("Elegí la categoría");
       return;
     }
-    if (!presentation) {
-      setError("Elegí si viene en caja, bolsa, lata, balde o bidón");
+    const selectedPresentation = electrode ? "caja" : presentation;
+    const selectedUnit = electrode ? "kg" : contentUnit;
+    if (!selectedPresentation) {
+      setError("Elegí si viene en caja, bolsa, lata, balde, bidón o tambor");
       return;
     }
     let packing: { content_unit: PresentationUnit; content_amount: number };
     try {
-      packing = presentationDetails(presentation, contentUnit, contentAmount);
+      packing = presentationDetails(
+        selectedPresentation,
+        selectedUnit,
+        contentAmount,
+      );
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "Revisá la presentación");
       return;
@@ -139,9 +165,12 @@ export function NewProductDialog({
         description_en: name.trim(),
         detail: detail.trim(),
         category: category.trim(),
-        presentation,
+        presentation: selectedPresentation,
         content_unit: packing.content_unit,
         content_amount: packing.content_amount,
+        electrode_diameter: electrode ? electrodeDiameter : "",
+        electrode_type: electrode ? electrodeType : "",
+        electrode_length_cm: electrode ? electrodeLength : "",
         brand: "",
         stock: 0,
       }),
@@ -158,20 +187,8 @@ export function NewProductDialog({
     onOpenChange(false);
   }
 
-  const literOptions =
-    presentation === "lata"
-      ? CAN_LITERS
-      : presentation === "balde"
-        ? BUCKET_LITERS
-        : presentation === "bidon"
-          ? JERRYCAN_LITERS
-          : null;
-  const literQuestion =
-    presentation === "lata"
-      ? "Capacidad de la lata"
-      : presentation === "balde"
-        ? "Capacidad del balde"
-        : "Capacidad del bidón";
+  const literOptions = presentation === "lata" ? CAN_LITERS : null;
+  const literQuestion = "Capacidad de la lata";
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -207,6 +224,57 @@ export function NewProductDialog({
             value={category}
             onChange={setCategory}
           />
+          {electrode ? (
+            <div className="space-y-3 rounded-2xl bg-[#f7fbfb] p-3">
+              <fieldset className="space-y-2">
+                <legend className="text-sm font-medium">Diámetro</legend>
+                <div className="flex flex-wrap gap-2">
+                  {ELECTRODE_DIAMETERS.map((diameter) => {
+                    const label = formatElectrodeDiameter(diameter);
+                    return (
+                      <Choice
+                        key={label}
+                        name="new-product-electrode-diameter"
+                        checked={electrodeDiameter === label}
+                        label={label}
+                        onSelect={() => setElectrodeDiameter(label)}
+                      />
+                    );
+                  })}
+                </div>
+              </fieldset>
+              <div className="space-y-1.5">
+                <Label htmlFor="new-product-electrode-type">Tipo</Label>
+                <Input
+                  id="new-product-electrode-type"
+                  value={electrodeType}
+                  onChange={(event) => setElectrodeType(event.target.value)}
+                  placeholder="6013"
+                  required
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="new-product-electrode-length">Longitud (cm)</Label>
+                <Input
+                  id="new-product-electrode-length"
+                  inputMode="decimal"
+                  value={electrodeLength}
+                  onChange={(event) => setElectrodeLength(event.target.value)}
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="new-product-electrode-kg">Kilos por caja</Label>
+                <Input
+                  id="new-product-electrode-kg"
+                  inputMode="decimal"
+                  value={contentAmount}
+                  onChange={(event) => setContentAmount(event.target.value)}
+                  required
+                />
+              </div>
+            </div>
+          ) : null}
+          {electrode ? null : (
           <fieldset className="space-y-2">
             <legend className="text-sm font-medium">Presentación</legend>
             <div className="flex flex-wrap gap-2">
@@ -221,16 +289,30 @@ export function NewProductDialog({
               ))}
             </div>
           </fieldset>
-          {presentation === "caja" || presentation === "bolsa" ? (
+          )}
+          {!electrode &&
+          (presentation === "caja" ||
+            presentation === "bolsa" ||
+            presentation === "balde" ||
+            presentation === "bidon") ? (
             <div className="space-y-3 rounded-2xl bg-[#f7fbfb] p-3">
               <fieldset className="space-y-2">
                 <legend className="text-sm font-medium">
                   {presentation === "caja"
                     ? "¿Qué se guarda en la caja?"
-                    : "¿Cómo se cuenta la bolsa?"}
+                    : presentation === "bolsa"
+                      ? "¿Cómo se cuenta la bolsa?"
+                      : presentation === "balde"
+                        ? "¿El balde viene medido en litros o en kg?"
+                        : "¿El bidón viene medido en litros o en kg?"}
                 </legend>
                 <div className="flex flex-wrap gap-2">
-                  {(presentation === "caja" ? BOX_UNITS : BAG_UNITS).map((item) => (
+                  {(presentation === "caja"
+                    ? BOX_UNITS
+                    : presentation === "bolsa"
+                      ? BAG_UNITS
+                      : CONTAINER_UNITS
+                  ).map((item) => (
                     <Choice
                       key={item.id}
                       name="new-product-content-unit"
@@ -247,7 +329,11 @@ export function NewProductDialog({
               {contentUnit ? (
                 <div className="space-y-1.5">
                   <Label htmlFor="new-product-content-amount">
-                    {amountLabel(presentation, contentUnit)}
+                    {presentation === "balde" || presentation === "bidon"
+                      ? contentUnit === "kg"
+                        ? `Kg por ${presentation === "balde" ? "balde" : "bidón"}`
+                        : `Litros por ${presentation === "balde" ? "balde" : "bidón"}`
+                      : amountLabel(presentation, contentUnit)}
                   </Label>
                   <Input
                     id="new-product-content-amount"
@@ -264,7 +350,12 @@ export function NewProductDialog({
               ) : null}
             </div>
           ) : null}
-          {literOptions ? (
+          {!electrode && presentation === "tambor" ? (
+            <p className="rounded-2xl bg-[#f7fbfb] p-3 text-sm text-[#0b1d22]">
+              Cada tambor trae 200 litros.
+            </p>
+          ) : null}
+          {!electrode && literOptions ? (
             <fieldset className="space-y-2 rounded-2xl bg-[#f7fbfb] p-3">
               <legend className="text-sm font-medium">{literQuestion}</legend>
               <div className="flex flex-wrap gap-2">

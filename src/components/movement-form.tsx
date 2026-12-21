@@ -3,10 +3,30 @@
 import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import type { Product } from "@/lib/types";
+import {
+  enteredQuantityToStock,
+  formatStock,
+  kgPerBox,
+  productChoiceLabel,
+} from "@/lib/presentation";
 import type { SessionUser } from "@/lib/auth";
+import {
+  MovementConfirmDialog,
+  type MovementDetailLine,
+} from "@/components/movement-confirm-dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+
+type MovementDraft = {
+  movement_type: string;
+  product_id: string;
+  quantity: number;
+  person_name: string;
+  location_label: string;
+  notes: string;
+  lines: MovementDetailLine[];
+};
 
 export function MovementForm({
   products,
@@ -19,6 +39,7 @@ export function MovementForm({
   const [pending, startTransition] = useTransition();
   const [error, setError] = useState<string | null>(null);
   const [ok, setOk] = useState<string | null>(null);
+  const [draft, setDraft] = useState<MovementDraft | null>(null);
 
   if (user.readOnly) {
     return (
@@ -29,6 +50,63 @@ export function MovementForm({
   }
 
   function onSubmit(formData: FormData) {
+    const movementType = String(formData.get("movement_type") ?? "");
+    const productId = String(formData.get("product_id") ?? "");
+    const quantity = Number(formData.get("quantity"));
+    const personName = String(formData.get("person_name") ?? "").trim();
+    const locationLabel = String(formData.get("location_label") ?? "").trim();
+    const notes = String(formData.get("notes") ?? "").trim();
+    const product = products.find((item) => item.id === productId);
+    if (!product) {
+      setError("Elegí un producto");
+      return;
+    }
+    if (!Number.isInteger(quantity) || quantity < 1) {
+      setError(
+        kgPerBox(product) != null
+          ? "La cantidad de cajas tiene que ser un entero mayor a 0"
+          : "La cantidad tiene que ser un entero mayor a 0",
+      );
+      return;
+    }
+    const stockQuantity = enteredQuantityToStock(product, quantity);
+    if (!Number.isInteger(stockQuantity) || stockQuantity < 1) {
+      setError("El total tiene que ser un número entero");
+      return;
+    }
+    if (!personName) {
+      setError("Indicá la persona a cargo");
+      return;
+    }
+    const lines: MovementDetailLine[] = [
+      {
+        label: "Tipo",
+        value: movementType === "salida" ? "Salida" : "Entrada",
+      },
+      {
+        label: "Producto",
+        value: productChoiceLabel(product),
+      },
+      { label: "Cantidad", value: formatStock(product, stockQuantity) },
+      { label: "Persona", value: personName },
+    ];
+    if (locationLabel) lines.push({ label: "Ubicación", value: locationLabel });
+    if (notes) lines.push({ label: "Notas", value: notes });
+    setError(null);
+    setOk(null);
+    setDraft({
+      movement_type: movementType,
+      product_id: productId,
+      quantity: stockQuantity,
+      person_name: personName,
+      location_label: locationLabel,
+      notes,
+      lines,
+    });
+  }
+
+  function confirmMovement() {
+    if (!draft) return;
     startTransition(async () => {
       setError(null);
       setOk(null);
@@ -36,19 +114,21 @@ export function MovementForm({
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
-          movement_type: formData.get("movement_type"),
-          product_id: formData.get("product_id"),
-          quantity: Number(formData.get("quantity")),
-          person_name: formData.get("person_name"),
-          location_label: formData.get("location_label"),
-          notes: formData.get("notes"),
+          movement_type: draft.movement_type,
+          product_id: draft.product_id,
+          quantity: draft.quantity,
+          person_name: draft.person_name,
+          location_label: draft.location_label,
+          notes: draft.notes,
         }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
+        setDraft(null);
         setError(data.error || "No se pudo registrar el movimiento");
         return;
       }
+      setDraft(null);
       setOk("Movimiento registrado correctamente");
       router.refresh();
     });
@@ -93,6 +173,9 @@ export function MovementForm({
         </div>
         <div className="space-y-1.5">
           <Label htmlFor="quantity">Cantidad</Label>
+          <p className="text-xs text-[#5d7479]">
+            Si el producto viene en cajas por kg, ingresá la cantidad de cajas.
+          </p>
           <Input
             id="quantity"
             name="quantity"
@@ -135,6 +218,16 @@ export function MovementForm({
       >
         {pending ? "Guardando…" : "Registrar movimiento"}
       </Button>
+      <MovementConfirmDialog
+        open={draft != null}
+        title="Confirmar movimiento"
+        lines={draft?.lines ?? []}
+        pending={pending}
+        onConfirm={confirmMovement}
+        onOpenChange={(open) => {
+          if (!open) setDraft(null);
+        }}
+      />
     </form>
   );
 }

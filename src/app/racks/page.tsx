@@ -1,12 +1,17 @@
 import { Suspense } from "react";
 import { connection } from "next/server";
 import { PageFrame } from "@/components/page-frame";
-import { RackGrid } from "@/components/rack-grid";
-import { getRackOccupancy, listRacks } from "@/lib/warehouse";
+import { RacksBrowser } from "@/components/racks-browser";
+import { getSessionUser } from "@/lib/auth";
+import { getRackOccupancy, listProducts, listRacks } from "@/lib/warehouse";
 
 async function RacksContent() {
   await connection();
-  const racks = await listRacks();
+  const [racks, products, user] = await Promise.all([
+    listRacks(),
+    listProducts(),
+    getSessionUser(),
+  ]);
   const occupancies = await Promise.all(
     racks.map(async (rack) => ({
       rack,
@@ -24,20 +29,12 @@ async function RacksContent() {
           Dos racks · 16 posiciones · 3 niveles
         </h1>
         <p className="max-w-2xl text-[#5d7479]">
-          Cada celda representa un pallet. Tocá una posición ocupada para ver
-          los productos (uno o varios) que contiene.
+          Cada recuadro es una posición del rack, ocupada o vacía. Desplazá el
+          carrusel hacia los costados para cambiar de posición y hacia arriba o
+          abajo para cambiar de nivel.
         </p>
       </header>
-      <div className="space-y-6">
-        {occupancies.map(({ rack, occupancy }) => (
-          <RackGrid
-            key={rack.id}
-            title={rack.name}
-            orientation={rack.orientation}
-            occupancy={occupancy}
-          />
-        ))}
-      </div>
+      <RacksBrowser racks={occupancies} products={products} user={user} />
     </div>
   );
 }

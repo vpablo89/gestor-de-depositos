@@ -3,6 +3,7 @@ import { connection } from "next/server";
 import { PageFrame } from "@/components/page-frame";
 import { ProductCard } from "@/components/product-card";
 import { listProducts, listShelves, getRackOccupancy, listRacks } from "@/lib/warehouse";
+import { formatStock } from "@/lib/presentation";
 import { levelLabel } from "@/lib/labels";
 
 async function InventoryContent({
@@ -128,7 +129,7 @@ async function InventoryContent({
                     {lang === "es"
                       ? item.product.description_es
                       : item.product.description_en}{" "}
-                    ({item.quantity})
+                    ({formatStock(item.product, item.quantity)})
                   </li>
                 ))}
               </ul>

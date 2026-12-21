@@ -1,9 +1,11 @@
 import { assertSameOriginMutation } from "@/lib/csrf";
-import { getSessionUser } from "@/lib/auth";
+import { getSessionUser, requireSessionUser } from "@/lib/auth";
 import { canManageShelves } from "@/lib/roles";
 import { listShelves, updateShelf } from "@/lib/warehouse";
 
-export async function GET() {
+export async function GET(request: Request) {
+  const session = await requireSessionUser(request);
+  if (session.error) return session.error;
   const shelves = await listShelves();
   return Response.json(shelves, {
     headers: { "cache-control": "private, no-store" },

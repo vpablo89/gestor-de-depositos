@@ -1,8 +1,10 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { useRouter } from "next/navigation";
 import type { Product } from "@/lib/types";
 import { ProductCard } from "@/components/product-card";
+import { ProductEditorDialog } from "@/components/product-editor-dialog";
 import {
   matchesProductSearch,
   PRODUCT_SEARCH_HINT,
@@ -14,17 +16,27 @@ export function CatalogSearch({
   products,
   initialQuery,
   lang,
+  canEdit = false,
 }: {
   products: Product[];
   initialQuery: string;
   lang: "es" | "en";
+  canEdit?: boolean;
 }) {
+  const router = useRouter();
   const [query, setQuery] = useState(initialQuery);
+  const [catalog, setCatalog] = useState(products);
+  const [editing, setEditing] = useState<Product | null>(null);
   const searching = productSearchReady(query);
+
+  useEffect(() => {
+    setCatalog(products);
+  }, [products]);
+
   const visible = useMemo(() => {
-    if (!searching) return products;
-    return products.filter((product) => matchesProductSearch(product, query));
-  }, [products, query, searching]);
+    if (!searching) return catalog;
+    return catalog.filter((product) => matchesProductSearch(product, query));
+  }, [catalog, query, searching]);
 
   return (
     <div className="space-y-4">
@@ -75,10 +87,32 @@ export function CatalogSearch({
       ) : (
         <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
           {visible.map((product) => (
-            <ProductCard key={product.id} product={product} lang={lang} />
+            <ProductCard
+              key={product.id}
+              product={product}
+              lang={lang}
+              onEdit={canEdit ? setEditing : undefined}
+            />
           ))}
         </div>
       )}
+
+      <ProductEditorDialog
+        open={editing != null}
+        product={editing}
+        onOpenChange={(open) => {
+          if (!open) setEditing(null);
+        }}
+        onSaved={(saved) => {
+          setCatalog((current) =>
+            current.some((item) => item.id === saved.id)
+              ? current.map((item) => (item.id === saved.id ? saved : item))
+              : [...current, saved],
+          );
+          setEditing(null);
+          router.refresh();
+        }}
+      />
     </div>
   );
 }

@@ -7,6 +7,14 @@ import {
 } from "@/lib/product-codes";
 import { matchesProductSearch, productSearchReady } from "@/lib/product-search";
 import {
+  electrodeDetails,
+  isElectrodeProduct,
+  isElectrodeText,
+  parseElectrodeFromDescription,
+  DEFAULT_ELECTRODE_LENGTH_CM,
+} from "@/lib/electrodes";
+import {
+  formatPresentation,
   isPresentationUnit,
   isProductPresentation,
   presentationDetails,
@@ -61,11 +69,229 @@ export function ensureWarehouseSchema(): Promise<void> {
     await sql(
       "alter table products add column if not exists content_amount double precision",
     );
+    await sql(
+      "alter table movements add column if not exists proveedor_nombre text",
+    );
+    await sql(
+      "alter table movements add column if not exists related_movement_id text",
+    );
+    await sql(
+      "alter table products add column if not exists electrode_diameter double precision",
+    );
+    await sql(
+      "alter table products add column if not exists electrode_type text not null default ''",
+    );
+    await sql(
+      "alter table products add column if not exists electrode_length_cm double precision",
+    );
+    await sql("alter table products drop constraint if exists products_code_key");
+    await sql("drop index if exists idx_products_numeric_code");
+    await sql(
+      "create index if not exists idx_products_numeric_code on products (numeric_code)",
+    );
+    await backfillElectrodeFields();
   })().catch((error: unknown) => {
     warehouseSchemaReady = null;
     throw error;
   });
   return warehouseSchemaReady;
+}
+
+async function backfillElectrodeFields(): Promise<void> {
+  const rows = await sql<Record<string, unknown>>(
+    `select id, description_es, description_en, category,
+            electrode_diameter, electrode_type, electrode_length_cm
+     from products`,
+  );
+  for (const row of rows) {
+    const description = String(row.description_es ?? "");
+    if (
+      !isElectrodeText(
+        String(row.category ?? ""),
+        description,
+        String(row.description_en ?? ""),
+      )
+    ) {
+      continue;
+    }
+    const parsed = parseElectrodeFromDescription(description);
+    const diameter =
+      row.electrode_diameter == null
+        ? parsed.diameter
+        : Number(row.electrode_diameter);
+    const type = String(row.electrode_type ?? "").trim() || parsed.type;
+    const length =
+      row.electrode_length_cm == null
+        ? DEFAULT_ELECTRODE_LENGTH_CM
+        : Number(row.electrode_length_cm);
+    if (
+      diameter === (row.electrode_diameter == null ? null : Number(row.electrode_diameter)) &&
+      type === String(row.electrode_type ?? "") &&
+      length === (row.electrode_length_cm == null ? null : Number(row.electrode_length_cm))
+    ) {
+      continue;
+    }
+    await sql(
+      `update products
+       set electrode_diameter = $2,
+           electrode_type = $3,
+           electrode_length_cm = $4
+       where id = $1`,
+      [String(row.id), diameter, type, length],
+    );
+  }
+}
+
+async function assertUniquePresentation(input: {
+  id?: string;
+  code: string;
+  numericCode: string;
+  presentation: string | null;
+  contentUnit: string | null;
+  contentAmount: number | null;
+}): Promise<void> {
+  const rows = await sql<{ id: string }>(
+    `select id from products
+     where (lower(code) = lower($1) or numeric_code = $2)
+       and coalesce(presentation, '') = coalesce($3, '')
+       and coalesce(content_unit, '') = coalesce($4, '')
+       and coalesce(content_amount, -1) = coalesce($5, -1)
+       and ($6::text is null or id <> $6)
+     limit 1`,
+    [
+      input.code,
+      input.numericCode,
+      input.presentation,
+      input.contentUnit,
+      input.contentAmount,
+      input.id ?? null,
+    ],
+  );
+  if (rows[0]) {
+    throw new Error(
+      "Ya existe ese producto con la misma presentación y la misma cantidad por envase.",
+    );
+  }
+}
+
+function samePackingAmount(
+  left: number | null | undefined,
+  right: number | null | undefined,
+): boolean {
+  if (left == null || right == null) return left == null && right == null;
+  return Math.abs(Number(left) - Number(right)) < 1e-9;
+}
+
+function packingMatches(
+  product: Pick<Product, "presentation" | "content_unit" | "content_amount">,
+  presentation: string | null,
+  contentUnit: string | null,
+  contentAmount: number | null,
+): boolean {
+  return (
+    product.presentation === presentation &&
+    product.content_unit === contentUnit &&
+    samePackingAmount(product.content_amount, contentAmount)
+  );
+}
+
+async function findProductByPacking(input: {
+  code: string;
+  numericCode: string;
+  presentation: string | null;
+  contentUnit: string | null;
+  contentAmount: number | null;
+}): Promise<Product | null> {
+  const rows = await sql<Record<string, unknown>>(
+    `select * from products
+     where (lower(code) = lower($1) or numeric_code = $2)
+       and coalesce(presentation, '') = coalesce($3, '')
+       and coalesce(content_unit, '') = coalesce($4, '')
+       and coalesce(content_amount, -1) = coalesce($5, -1)
+     order by created_at, id
+     limit 1`,
+    [
+      input.code,
+      input.numericCode,
+      input.presentation,
+      input.contentUnit,
+      input.contentAmount,
+    ],
+  );
+  return rows[0] ? mapProduct(rows[0]) : null;
+}
+
+async function cloneProductWithPacking(
+  current: Product,
+  presentation: Product["presentation"],
+  packing: { content_unit: Product["content_unit"]; content_amount: number },
+): Promise<Product> {
+  const id = crypto.randomUUID();
+  await sql(
+    `insert into products (
+       id, code, numeric_code, description_es, description_en, detail, brand, category,
+       presentation, content_unit, content_amount, electrode_diameter, electrode_type,
+       electrode_length_cm, weight_kg, width_cm, height_cm,
+       depth_cm, stock, expiry_date, photo_url, physical_details
+     ) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22)`,
+    [
+      id,
+      current.code,
+      current.numeric_code,
+      current.description_es,
+      current.description_en,
+      current.detail,
+      current.brand,
+      current.category,
+      presentation,
+      packing.content_unit,
+      packing.content_amount,
+      current.electrode_diameter,
+      current.electrode_type,
+      current.electrode_length_cm,
+      current.weight_kg,
+      current.width_cm,
+      current.height_cm,
+      current.depth_cm,
+      0,
+      current.expiry_date,
+      current.photo_url,
+      current.physical_details,
+    ],
+  );
+  const product = await getProduct(id);
+  if (!product) throw new Error("No se pudo crear la otra presentación");
+  return product;
+}
+
+function resolveElectrodeFields(
+  input: {
+    category: string;
+    description_es: string;
+    description_en?: string;
+    electrode_diameter?: unknown;
+    electrode_type?: unknown;
+    electrode_length_cm?: unknown;
+  },
+  current?: Product,
+) {
+  const electrode = isElectrodeProduct({
+    category: input.category,
+    description_es: input.description_es,
+    description_en: input.description_en ?? current?.description_en ?? "",
+  });
+  if (!electrode) {
+    return {
+      electrode_diameter: null,
+      electrode_type: "",
+      electrode_length_cm: null,
+    };
+  }
+  return electrodeDetails({
+    diameter: input.electrode_diameter ?? current?.electrode_diameter,
+    type: input.electrode_type ?? current?.electrode_type,
+    length: input.electrode_length_cm ?? current?.electrode_length_cm,
+  });
 }
 
 function asIso(value: unknown): string {
@@ -97,6 +323,11 @@ function mapProduct(row: Record<string, unknown>): Product {
     content_unit: isPresentationUnit(row.content_unit) ? row.content_unit : null,
     content_amount:
       row.content_amount == null ? null : Number(row.content_amount),
+    electrode_diameter:
+      row.electrode_diameter == null ? null : Number(row.electrode_diameter),
+    electrode_type: String(row.electrode_type ?? ""),
+    electrode_length_cm:
+      row.electrode_length_cm == null ? null : Number(row.electrode_length_cm),
     weight_kg: row.weight_kg == null ? null : Number(row.weight_kg),
     width_cm: row.width_cm == null ? null : Number(row.width_cm),
     height_cm: row.height_cm == null ? null : Number(row.height_cm),
@@ -125,6 +356,7 @@ export async function listProducts(search = ""): Promise<Product[]> {
 export async function getProduct(id: string): Promise<Product | null> {
   await ensureSeeded();
   await ensureNumericCodes();
+  await ensureWarehouseSchema();
   const rows = await sql<Record<string, unknown>>(
     "select * from products where id = $1",
     [id],
@@ -162,7 +394,9 @@ export async function getRackOccupancy(rackId: string): Promise<SlotOccupancy[]>
 
   const items = await sql<Record<string, unknown>>(
     `select pi.id, pi.pallet_id, pi.product_id, pi.quantity,
-            pr.code, pr.numeric_code, pr.description_es, pr.description_en, pr.brand, pr.category,
+            pr.code, pr.numeric_code, pr.description_es, pr.description_en, pr.detail,
+            pr.brand, pr.category, pr.presentation, pr.content_unit, pr.content_amount,
+            pr.electrode_diameter, pr.electrode_type, pr.electrode_length_cm,
             pr.weight_kg, pr.width_cm, pr.height_cm, pr.depth_cm, pr.stock,
             pr.expiry_date, pr.photo_url, pr.physical_details, pr.created_at
      from pallet_items pi
@@ -218,7 +452,9 @@ export async function listShelves(): Promise<
   );
   const items = await sql<Record<string, unknown>>(
     `select si.id, si.shelf_id, si.level, si.quantity, si.product_id,
-            pr.code, pr.numeric_code, pr.description_es, pr.description_en, pr.brand, pr.category,
+            pr.code, pr.numeric_code, pr.description_es, pr.description_en, pr.detail,
+            pr.brand, pr.category, pr.presentation, pr.content_unit, pr.content_amount,
+            pr.electrode_diameter, pr.electrode_type, pr.electrode_length_cm,
             pr.weight_kg, pr.width_cm, pr.height_cm, pr.depth_cm, pr.stock,
             pr.expiry_date, pr.photo_url, pr.physical_details, pr.created_at
      from shelf_items si
@@ -258,7 +494,9 @@ export async function listMovements(limit = 100): Promise<
   await ensureSeeded();
   await ensureWarehouseSchema();
   const rows = await sql<Record<string, unknown>>(
-    `select m.*, pr.code, pr.numeric_code, pr.description_es, pr.description_en, pr.brand, pr.category,
+    `select m.*, pr.code, pr.numeric_code, pr.description_es, pr.description_en, pr.detail,
+            pr.brand, pr.category, pr.presentation, pr.content_unit, pr.content_amount,
+            pr.electrode_diameter, pr.electrode_type, pr.electrode_length_cm,
             pr.weight_kg, pr.width_cm, pr.height_cm, pr.depth_cm, pr.stock,
             pr.expiry_date, pr.photo_url, pr.physical_details, pr.created_at as product_created_at
      from movements m
@@ -430,6 +668,9 @@ export async function createProduct(input: {
   presentation?: Product["presentation"];
   content_unit?: unknown;
   content_amount?: unknown;
+  electrode_diameter?: unknown;
+  electrode_type?: unknown;
+  electrode_length_cm?: unknown;
   quick?: boolean;
   brand: string;
   category: string;
@@ -462,41 +703,49 @@ export async function createProduct(input: {
   }
   if (!descriptionEs) throw new Error("Ingresá el nombre del producto");
   if (input.quick && !detail) throw new Error("Ingresá la descripción");
-  if (input.quick && !presentation) {
-    throw new Error("Elegí si viene en caja, bolsa, lata, balde o bidón");
+  const electrode = resolveElectrodeFields({
+    category,
+    description_es: descriptionEs,
+    description_en: input.description_en,
+    electrode_diameter: input.electrode_diameter,
+    electrode_type: input.electrode_type,
+    electrode_length_cm: input.electrode_length_cm,
+  });
+  const packingPresentation = electrode.electrode_diameter
+    ? "caja"
+    : presentation;
+  if (input.quick && !packingPresentation) {
+    throw new Error("Elegí si viene en caja, bolsa, lata, balde, bidón o tambor");
   }
-  const packing = input.quick
-    ? presentationDetails(
-        presentation,
-        input.content_unit,
-        input.content_amount,
-      )
-    : null;
+  const packing =
+    input.quick || packingPresentation
+      ? presentationDetails(
+          packingPresentation,
+          electrode.electrode_diameter ? "kg" : input.content_unit,
+          input.content_amount,
+        )
+      : null;
   if (!input.quick && !brand) throw new Error("Ingresá la marca");
   if (!category) throw new Error("Ingresá el rubro");
   if (!Number.isInteger(stock) || stock < 0) {
     throw new Error("El stock no puede ser negativo");
   }
-  const duplicate = await sql<{ id: string }>(
-    "select id from products where lower(code) = lower($1)",
-    [code],
-  );
-  if (duplicate[0]) throw new Error("Ya existe un producto con ese código");
-  const duplicateNumeric = await sql<{ id: string }>(
-    "select id from products where numeric_code = $1",
-    [numericCode],
-  );
-  if (duplicateNumeric[0]) {
-    throw new Error("Ya existe un producto con ese código numérico");
-  }
+  await assertUniquePresentation({
+    code,
+    numericCode,
+    presentation: packingPresentation,
+    contentUnit: packing?.content_unit ?? null,
+    contentAmount: packing?.content_amount ?? null,
+  });
 
   const id = crypto.randomUUID();
   await sql(
     `insert into products (
        id, code, numeric_code, description_es, description_en, detail, brand, category,
-       presentation, content_unit, content_amount, weight_kg, width_cm, height_cm,
+       presentation, content_unit, content_amount, electrode_diameter, electrode_type,
+       electrode_length_cm, weight_kg, width_cm, height_cm,
        depth_cm, stock, expiry_date, photo_url, physical_details
-     ) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)`,
+     ) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22)`,
     [
       id,
       code,
@@ -506,9 +755,12 @@ export async function createProduct(input: {
       detail,
       brand,
       category,
-      presentation,
+      packingPresentation,
       packing?.content_unit ?? null,
       packing?.content_amount ?? null,
+      electrode.electrode_diameter,
+      electrode.electrode_type,
+      electrode.electrode_length_cm,
       input.weight_kg,
       input.width_cm,
       input.height_cm,
@@ -531,6 +783,13 @@ export async function updateProduct(
     numeric_code?: string;
     description_es: string;
     description_en: string;
+    detail?: string;
+    presentation?: unknown;
+    content_unit?: unknown;
+    content_amount?: unknown;
+    electrode_diameter?: unknown;
+    electrode_type?: unknown;
+    electrode_length_cm?: unknown;
     brand: string;
     category: string;
     weight_kg: number | null;
@@ -550,26 +809,50 @@ export async function updateProduct(
   );
   const descriptionEs = input.description_es.trim();
   const brand = input.brand.trim();
-  const category = input.category.trim();
+  const category = input.category.trim() || current.category;
+  const detail =
+    input.detail == null ? current.detail : String(input.detail).trim();
   if (!code) throw new Error("Ingresá el código del producto");
   if (!numericCode) {
     throw new Error("El código numérico tiene que tener 5 dígitos");
   }
-  if (!descriptionEs) throw new Error("Ingresá el nombre del producto");
-  if (!brand) throw new Error("Ingresá la marca");
+  if (!descriptionEs) throw new Error("Ingresá la descripción del producto");
   if (!category) throw new Error("Ingresá el rubro");
-  const duplicate = await sql<{ id: string }>(
-    "select id from products where lower(code) = lower($1) and id <> $2",
-    [code, id],
+  const electrode = resolveElectrodeFields(
+    {
+      category,
+      description_es: descriptionEs,
+      description_en: input.description_en,
+      electrode_diameter: input.electrode_diameter,
+      electrode_type: input.electrode_type,
+      electrode_length_cm: input.electrode_length_cm,
+    },
+    current,
   );
-  if (duplicate[0]) throw new Error("Ya existe un producto con ese código");
-  const duplicateNumeric = await sql<{ id: string }>(
-    "select id from products where numeric_code = $1 and id <> $2",
-    [numericCode, id],
-  );
-  if (duplicateNumeric[0]) {
-    throw new Error("Ya existe un producto con ese código numérico");
-  }
+  const presentation = electrode.electrode_diameter
+    ? "caja"
+    : isProductPresentation(input.presentation)
+      ? input.presentation
+      : current.presentation;
+  const packing =
+    input.presentation === undefined && !electrode.electrode_diameter
+      ? {
+          content_unit: current.content_unit,
+          content_amount: current.content_amount,
+        }
+      : presentationDetails(
+          presentation,
+          electrode.electrode_diameter ? "kg" : input.content_unit,
+          input.content_amount ?? current.content_amount,
+        );
+  await assertUniquePresentation({
+    id,
+    code,
+    numericCode,
+    presentation,
+    contentUnit: packing.content_unit,
+    contentAmount: packing.content_amount,
+  });
 
   await sql(
     `update products set
@@ -577,15 +860,22 @@ export async function updateProduct(
        numeric_code = $3,
        description_es = $4,
        description_en = $5,
-       brand = $6,
-       category = $7,
-       weight_kg = $8,
-       width_cm = $9,
-       height_cm = $10,
-       depth_cm = $11,
-       expiry_date = $12,
-       photo_url = $13,
-       physical_details = $14
+       detail = $6,
+       brand = $7,
+       category = $8,
+       presentation = $9,
+       content_unit = $10,
+       content_amount = $11,
+       electrode_diameter = $12,
+       electrode_type = $13,
+       electrode_length_cm = $14,
+       weight_kg = $15,
+       width_cm = $16,
+       height_cm = $17,
+       depth_cm = $18,
+       expiry_date = $19,
+       photo_url = $20,
+       physical_details = $21
      where id = $1`,
     [
       id,
@@ -593,8 +883,15 @@ export async function updateProduct(
       numericCode,
       descriptionEs,
       input.description_en.trim() || descriptionEs,
+      detail,
       brand,
       category,
+      presentation,
+      packing.content_unit,
+      packing.content_amount,
+      electrode.electrode_diameter,
+      electrode.electrode_type,
+      electrode.electrode_length_cm,
       input.weight_kg,
       input.width_cm,
       input.height_cm,
@@ -720,7 +1017,9 @@ export async function listMovementPage(input: {
   const page = Math.min(Math.max(1, input.page), pages);
   const offset = (page - 1) * pageSize;
   const rows = await sql<Record<string, unknown>>(
-    `select m.*, pr.code, pr.numeric_code, pr.description_es, pr.description_en, pr.brand, pr.category,
+    `select m.*, pr.code, pr.numeric_code, pr.description_es, pr.description_en, pr.detail,
+            pr.brand, pr.category, pr.presentation, pr.content_unit, pr.content_amount,
+            pr.electrode_diameter, pr.electrode_type, pr.electrode_length_cm,
             pr.weight_kg, pr.width_cm, pr.height_cm, pr.depth_cm, pr.stock,
             pr.expiry_date, pr.photo_url, pr.physical_details, pr.created_at as product_created_at
      from movements m
@@ -758,10 +1057,14 @@ function mapMovementRow(row: Record<string, unknown>): Movement & { product: Pro
         : String(row.dest_location_label),
     created_at: asIso(row.created_at),
     inbound_kind: (row.inbound_kind as Movement["inbound_kind"]) ?? null,
+    proveedor_nombre:
+      row.proveedor_nombre == null ? null : String(row.proveedor_nombre),
     remito_fecha: asDateOnly(row.remito_fecha),
     remito_numero: row.remito_numero == null ? null : String(row.remito_numero),
     remito_detalle:
       row.remito_detalle == null ? null : String(row.remito_detalle),
+    related_movement_id:
+      row.related_movement_id == null ? null : String(row.related_movement_id),
     outbound_kind: (row.outbound_kind as Movement["outbound_kind"]) ?? null,
     cliente_nombre:
       row.cliente_nombre == null ? null : String(row.cliente_nombre),
@@ -882,6 +1185,94 @@ export async function listWarehousePositions(
         row.pickup_priority == null ? null : Number(row.pickup_priority),
     })),
   ];
+}
+
+export async function listWarehouseDestinations(): Promise<WarehousePosition[]> {
+  await ensureSeeded();
+  await ensureWarehouseSchema();
+
+  const rackRows = await sql<{
+    slot_id: string;
+    rack_name: string;
+    position: number;
+    level: number;
+  }>(
+    `select
+       s.id as slot_id,
+       r.name as rack_name,
+       s.position,
+       s.level
+     from rack_slots s
+     join racks r on r.id = s.rack_id
+     order by r.name, s.position, s.level`,
+  );
+
+  const shelves = await sql<{
+    id: string;
+    name: string;
+    levels: number;
+  }>("select id, name, levels from shelves order by sort_order, name");
+
+  const playaRows = await sql<{ pallet_number: string }>(
+    `select distinct pallet_number
+     from playa_items
+     order by pallet_number`,
+  );
+
+  return [
+    ...rackRows.map((row) => ({
+      id: `rack:${row.slot_id}`,
+      kind: "rack" as const,
+      group: String(row.rack_name),
+      label: `P${row.position} · ${levelLabel(Number(row.level))}`,
+      quantity: 0,
+      pickupPriority: null,
+    })),
+    ...shelves.flatMap((shelf) =>
+      Array.from({ length: Number(shelf.levels) }, (_, index) => {
+        const level = index + 1;
+        return {
+          id: `shelf:${shelf.id}:${level}`,
+          kind: "shelf" as const,
+          group: String(shelf.name),
+          label: `Nivel ${level}`,
+          quantity: 0,
+          pickupPriority: null,
+        };
+      }),
+    ),
+    ...playaRows.map((row) => ({
+      id: `playa:${row.pallet_number}`,
+      kind: "playa" as const,
+      group: "Playa",
+      label: `Pallet ${row.pallet_number}`,
+      quantity: 0,
+      pickupPriority: null,
+    })),
+  ];
+}
+
+async function resolveDestination(
+  toLocationId: string,
+): Promise<WarehousePosition> {
+  const listed = await listWarehouseDestinations();
+  const existing = listed.find((item) => item.id === toLocationId);
+  if (existing) return existing;
+
+  const palletNumber = toLocationId.startsWith("playa:")
+    ? toLocationId.slice("playa:".length).trim()
+    : "";
+  if (palletNumber && /^\d{1,12}$/.test(palletNumber)) {
+    return {
+      id: `playa:${palletNumber}`,
+      kind: "playa",
+      group: "Playa",
+      label: `Pallet ${palletNumber}`,
+      quantity: 0,
+      pickupPriority: null,
+    };
+  }
+  throw new Error("El destino no existe");
 }
 
 async function adjustPositionStock(
@@ -1172,6 +1563,227 @@ export async function registerInternalMovement(input: {
   );
 }
 
+export async function moveEntireRack(input: {
+  rack_id: string;
+  to_location_id: string;
+  person_name: string;
+  person_role: string;
+}): Promise<void> {
+  await ensureWarehouseSchema();
+  const rackId = input.rack_id.trim();
+  if (!rackId) throw new Error("Falta el rack");
+  const racks = await listRacks();
+  const rack = racks.find((item) => item.id === rackId);
+  if (!rack) throw new Error("El rack no existe");
+
+  const destination = await resolveDestination(input.to_location_id);
+  const occupancy = await getRackOccupancy(rackId);
+  const jobs: Array<{
+    product_id: string;
+    quantity: number;
+    from_location_id: string;
+  }> = [];
+
+  for (const cell of occupancy) {
+    const fromLocationId = `rack:${cell.slot.id}`;
+    if (fromLocationId === destination.id) continue;
+    for (const item of cell.items) {
+      if (item.quantity <= 0) continue;
+      jobs.push({
+        product_id: item.product_id,
+        quantity: item.quantity,
+        from_location_id: fromLocationId,
+      });
+    }
+  }
+
+  if (jobs.length === 0) {
+    throw new Error("El rack no tiene productos para mover");
+  }
+
+  for (const job of jobs) {
+    await registerInternalMovement({
+      product_id: job.product_id,
+      quantity: job.quantity,
+      person_name: input.person_name,
+      person_role: input.person_role,
+      from_location_id: job.from_location_id,
+      to_location_id: destination.id,
+    });
+  }
+}
+
+export async function updateProductPackaging(input: {
+  product_id: string;
+  presentation: unknown;
+  content_unit: unknown;
+  content_amount: unknown;
+}): Promise<void> {
+  await ensureWarehouseSchema();
+  const presentation = isProductPresentation(input.presentation)
+    ? input.presentation
+    : null;
+  const packing = presentationDetails(
+    presentation,
+    input.content_unit,
+    input.content_amount,
+  );
+  const current = await getProduct(input.product_id);
+  if (!current) throw new Error("Producto no encontrado");
+  if (current.presentation) {
+    if (
+      current.presentation !== presentation ||
+      current.content_unit !== packing.content_unit ||
+      current.content_amount !== packing.content_amount
+    ) {
+      throw new Error(
+        `Este producto se guarda como ${formatPresentation(current)}. Elegí esa presentación.`,
+      );
+    }
+    return;
+  }
+  await assertUniquePresentation({
+    id: current.id,
+    code: current.code,
+    numericCode: current.numeric_code,
+    presentation,
+    contentUnit: packing.content_unit,
+    contentAmount: packing.content_amount,
+  });
+  const updated = await sql<{ id: string }>(
+    `update products
+     set presentation = $2, content_unit = $3, content_amount = $4
+     where id = $1
+     returning id`,
+    [
+      input.product_id,
+      presentation,
+      packing.content_unit,
+      packing.content_amount,
+    ],
+  );
+  if (!updated[0]) throw new Error("Producto no encontrado");
+}
+
+export async function resolveProductForPackaging(input: {
+  product_id: string;
+  presentation: unknown;
+  content_unit: unknown;
+  content_amount: unknown;
+}): Promise<Product> {
+  await ensureWarehouseSchema();
+  const presentation = isProductPresentation(input.presentation)
+    ? input.presentation
+    : null;
+  if (!presentation) {
+    const current = await getProduct(input.product_id);
+    if (!current) throw new Error("Producto no encontrado");
+    return current;
+  }
+  const packing = presentationDetails(
+    presentation,
+    input.content_unit,
+    input.content_amount,
+  );
+  const current = await getProduct(input.product_id);
+  if (!current) throw new Error("Producto no encontrado");
+  if (
+    packingMatches(
+      current,
+      presentation,
+      packing.content_unit,
+      packing.content_amount,
+    )
+  ) {
+    return current;
+  }
+  if (!current.presentation) {
+    await updateProductPackaging({
+      product_id: current.id,
+      presentation,
+      content_unit: packing.content_unit,
+      content_amount: packing.content_amount,
+    });
+    const updated = await getProduct(current.id);
+    if (!updated) throw new Error("Producto no encontrado");
+    return updated;
+  }
+
+  const existing = await findProductByPacking({
+    code: current.code,
+    numericCode: current.numeric_code,
+    presentation,
+    contentUnit: packing.content_unit,
+    contentAmount: packing.content_amount,
+  });
+  if (existing) return existing;
+
+  return cloneProductWithPacking(current, presentation, packing);
+}
+
+export async function getMovement(
+  id: string,
+): Promise<(Movement & { product: Product }) | null> {
+  await ensureSeeded();
+  await ensureWarehouseSchema();
+  const rows = await sql<Record<string, unknown>>(
+    `select m.*, pr.code, pr.numeric_code, pr.description_es, pr.description_en, pr.detail,
+            pr.brand, pr.category, pr.presentation, pr.content_unit, pr.content_amount,
+            pr.electrode_diameter, pr.electrode_type, pr.electrode_length_cm,
+            pr.weight_kg, pr.width_cm, pr.height_cm, pr.depth_cm, pr.stock,
+            pr.expiry_date, pr.photo_url, pr.physical_details, pr.created_at as product_created_at
+     from movements m
+     join products pr on pr.id = m.product_id
+     where m.id = $1`,
+    [id],
+  );
+  return rows[0] ? mapMovementRow(rows[0]) : null;
+}
+
+export async function completeMovementRemito(input: {
+  id: string;
+  proveedor_nombre?: string | null;
+  remito_fecha?: string | null;
+  remito_detalle?: string | null;
+  remito_numero?: string | null;
+}): Promise<void> {
+  await ensureWarehouseSchema();
+  const current = await getMovement(input.id);
+  if (!current) throw new Error("El movimiento no existe");
+  if (current.movement_type !== "entrada" || current.inbound_kind !== "proveedor") {
+    throw new Error("Solo se puede completar el remito de un ingreso de proveedor");
+  }
+  const proveedor = (input.proveedor_nombre ?? current.proveedor_nombre ?? "").trim();
+  const fecha = (input.remito_fecha ?? current.remito_fecha ?? "").trim();
+  const detalle = (input.remito_detalle ?? current.remito_detalle ?? "").trim();
+  const numero = (input.remito_numero ?? current.remito_numero ?? "").trim();
+  const notes = [
+    proveedor ? `Proveedor ${proveedor}` : "",
+    numero ? `Remito ${numero}` : "",
+    fecha ? `fecha ${fecha}` : "",
+    detalle,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  await sql(
+    `update movements
+     set proveedor_nombre = $2,
+         remito_fecha = $3,
+         remito_numero = $4,
+         remito_detalle = $5,
+         notes = $6
+     where id = $1`,
+    [
+      input.id,
+      proveedor || null,
+      fecha || null,
+      numero || null,
+      detalle || null,
+      notes || current.notes,
+    ],
+  );
+}
+
 export async function registerMovement(input: {
   movement_type: "entrada" | "salida";
   product_id: string;
@@ -1182,9 +1794,11 @@ export async function registerMovement(input: {
   location_label: string;
   location_id?: string | null;
   inbound_kind?: string | null;
+  proveedor_nombre?: string | null;
   remito_fecha?: string | null;
   remito_numero?: string | null;
   remito_detalle?: string | null;
+  related_movement_id?: string | null;
   outbound_kind?: string | null;
   cliente_nombre?: string | null;
   movimiento_comentario?: string | null;
@@ -1254,9 +1868,9 @@ export async function registerMovement(input: {
     `insert into movements (
        id, movement_type, product_id, quantity, person_name, person_role,
        notes, location_label,
-       inbound_kind, remito_fecha, remito_numero, remito_detalle,
-       outbound_kind, cliente_nombre, movimiento_comentario
-     ) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`,
+       inbound_kind, proveedor_nombre, remito_fecha, remito_numero, remito_detalle,
+       related_movement_id, outbound_kind, cliente_nombre, movimiento_comentario
+     ) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)`,
     [
       crypto.randomUUID(),
       input.movement_type,
@@ -1267,9 +1881,11 @@ export async function registerMovement(input: {
       input.notes,
       locationLabel,
       input.inbound_kind ?? null,
+      input.proveedor_nombre ?? null,
       input.remito_fecha || null,
       input.remito_numero ?? null,
       input.remito_detalle ?? null,
+      input.related_movement_id ?? null,
       input.outbound_kind ?? null,
       input.cliente_nombre ?? null,
       input.movimiento_comentario ?? null,
