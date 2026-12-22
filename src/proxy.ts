@@ -32,12 +32,10 @@ export function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl;
   const session = readSessionToken(request.cookies.get(SESSION_COOKIE)?.value);
 
-  if (pathname === "/login" || pathname === "/debug-session") {
+  if (pathname === "/login") {
     return withNoStore(
       NextResponse.next({
-        request: {
-          headers: requestHeadersWithSession(request, session?.uid),
-        },
+        request: { headers: requestHeadersWithSession(request) },
       }),
     );
   }

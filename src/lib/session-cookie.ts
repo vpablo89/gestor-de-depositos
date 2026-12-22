@@ -1,11 +1,23 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
+import { isAppRole } from "@/lib/roles";
+import type { AppRole } from "@/lib/types";
 
 export const SESSION_COOKIE = "deposito_session";
 export const SESSION_MAX_AGE_SECONDS = 7 * 24 * 60 * 60;
 
-type SessionPayload = {
+export type SessionPayload = {
   uid: string;
+  email?: string;
+  name?: string;
+  role?: AppRole;
   exp: number;
+};
+
+export type SessionIdentity = {
+  id: string;
+  email: string;
+  display_name: string;
+  role: AppRole;
 };
 
 function sessionSecret(): string {
@@ -24,9 +36,12 @@ function sign(value: string): string {
   return createHmac("sha256", sessionSecret()).update(value).digest("base64url");
 }
 
-export function createSessionToken(userId: string): string {
+export function createSessionToken(user: SessionIdentity): string {
   const payload: SessionPayload = {
-    uid: userId,
+    uid: user.id,
+    email: user.email,
+    name: user.display_name,
+    role: user.role,
     exp: Date.now() + SESSION_MAX_AGE_SECONDS * 1000,
   };
   const body = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
@@ -48,6 +63,9 @@ export function readSessionToken(token: string | undefined): SessionPayload | nu
       Buffer.from(body, "base64url").toString("utf8"),
     ) as SessionPayload;
     if (!payload.uid || typeof payload.exp !== "number" || payload.exp < Date.now()) {
+      return null;
+    }
+    if (payload.role && !isAppRole(payload.role)) {
       return null;
     }
     return payload;

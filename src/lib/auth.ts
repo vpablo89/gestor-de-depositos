@@ -49,17 +49,31 @@ export async function getSessionUser(
   if (!uid) return VISITOR;
 
   const user = await findUserById(uid);
-  if (!user) return VISITOR;
+  if (user) {
+    return {
+      sub: user.id,
+      name: user.display_name || user.email,
+      email: user.email,
+      role: user.role,
+      verified: true,
+      simulated: false,
+      readOnly: user.role === "lectura",
+    };
+  }
 
-  return {
-    sub: user.id,
-    name: user.display_name || user.email,
-    email: user.email,
-    role: user.role,
-    verified: true,
-    simulated: false,
-    readOnly: user.role === "lectura",
-  };
+  if (payload?.email && payload.role) {
+    return {
+      sub: payload.uid,
+      name: payload.name || payload.email,
+      email: payload.email,
+      role: payload.role,
+      verified: true,
+      simulated: false,
+      readOnly: payload.role === "lectura",
+    };
+  }
+
+  return VISITOR;
 }
 
 export function unauthorizedResponse() {

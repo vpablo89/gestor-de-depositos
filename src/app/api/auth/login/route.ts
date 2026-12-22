@@ -41,6 +41,6 @@ export async function POST(request: Request) {
     },
     { headers: { "Cache-Control": "private, no-store" } },
   );
-  response.cookies.set(SESSION_COOKIE, createSessionToken(user.id), sessionCookieOptions());
+  response.cookies.set(SESSION_COOKIE, createSessionToken(user), sessionCookieOptions());
   return response;
 }
