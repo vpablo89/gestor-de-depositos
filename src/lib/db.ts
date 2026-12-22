@@ -20,10 +20,6 @@ export function databaseUrl(): string {
   );
 }
 
-function onVercel(): boolean {
-  return process.env.VERCEL === "1";
-}
-
 async function migrationFiles(): Promise<string[]> {
   return (await readdir("migrations").catch(() => []))
     .filter((file) => file.endsWith(".sql"))
@@ -78,9 +74,9 @@ export async function sql<T = Record<string, unknown>>(
   const building =
     process.env.npm_lifecycle_event === "build" ||
     process.env.NEXT_PHASE === "phase-production-build";
-  if ((published || onVercel()) && !building) {
+  if (published && !building) {
     throw new Error(
-      "DATABASE_URL is not set: declare the Postgres connection string and publish again",
+      "DATABASE_URL is not set: declare the database in cursor-app.json and publish again",
     );
   }
   cache.dbLocal ??= startLocal().catch((error: unknown) => {
