@@ -9,16 +9,33 @@ function withNoStore(response: NextResponse): NextResponse {
   return response;
 }
 
+function requestHeadersWithSession(request: NextRequest, uid?: string): Headers {
+  const requestHeaders = new Headers(request.headers);
+  requestHeaders.delete("x-deposito-uid");
+
+  const cookieHeader = request.cookies
+    .getAll()
+    .map((cookie) => `${cookie.name}=${cookie.value}`)
+    .join("; ");
+  if (cookieHeader) {
+    requestHeaders.set("cookie", cookieHeader);
+  }
+
+  if (uid) {
+    requestHeaders.set("x-deposito-uid", uid);
+  }
+
+  return requestHeaders;
+}
+
 export function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl;
   const session = readSessionToken(request.cookies.get(SESSION_COOKIE)?.value);
-  const requestHeaders = new Headers(request.headers);
-  requestHeaders.delete("x-deposito-uid");
 
   if (pathname === "/login") {
     return withNoStore(
       NextResponse.next({
-        request: { headers: requestHeaders },
+        request: { headers: requestHeadersWithSession(request) },
       }),
     );
   }
@@ -27,10 +44,9 @@ export function proxy(request: NextRequest) {
     return withNoStore(NextResponse.redirect(new URL("/login", request.url)));
   }
 
-  requestHeaders.set("x-deposito-uid", session.uid);
   return withNoStore(
     NextResponse.next({
-      request: { headers: requestHeaders },
+      request: { headers: requestHeadersWithSession(request, session.uid) },
     }),
   );
 }
