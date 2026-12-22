@@ -1,14 +1,12 @@
 "use client";
 
 import { useState, useTransition } from "react";
-import { useRouter } from "next/navigation";
 import { Warehouse } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 
 export function LoginForm() {
-  const router = useRouter();
   const [pending, startTransition] = useTransition();
   const [error, setError] = useState<string | null>(null);
 
@@ -28,8 +26,7 @@ export function LoginForm() {
         setError(data.error || "No se pudo iniciar sesión");
         return;
       }
-      router.replace("/");
-      router.refresh();
+      window.location.assign("/");
     });
   }
 
