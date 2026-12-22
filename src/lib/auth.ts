@@ -1,4 +1,4 @@
-import { cookies } from "next/headers";
+import { cookies, headers } from "next/headers";
 import { ensureSeeded } from "@/lib/seed";
 import {
   readCookie,
@@ -32,7 +32,9 @@ async function sessionTokenFromRequest(request?: Request): Promise<string | unde
   if (request) {
     return readCookie(request.headers.get("cookie"), SESSION_COOKIE);
   }
-  return (await cookies()).get(SESSION_COOKIE)?.value;
+  const fromStore = (await cookies()).get(SESSION_COOKIE)?.value;
+  if (fromStore) return fromStore;
+  return readCookie((await headers()).get("cookie"), SESSION_COOKIE);
 }
 
 export async function getSessionUser(
@@ -42,9 +44,11 @@ export async function getSessionUser(
   await ensureAuthReady();
 
   const payload = readSessionToken(await sessionTokenFromRequest(request));
-  if (!payload) return VISITOR;
+  const headerUid = request ? null : (await headers()).get("x-deposito-uid");
+  const uid = payload?.uid ?? headerUid;
+  if (!uid) return VISITOR;
 
-  const user = await findUserById(payload.uid);
+  const user = await findUserById(uid);
   if (!user) return VISITOR;
 
   return {

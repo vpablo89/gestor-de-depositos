@@ -12,17 +12,27 @@ function withNoStore(response: NextResponse): NextResponse {
 export function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl;
   const session = readSessionToken(request.cookies.get(SESSION_COOKIE)?.value);
-  const loggedIn = session != null;
+  const requestHeaders = new Headers(request.headers);
+  requestHeaders.delete("x-deposito-uid");
 
   if (pathname === "/login") {
-    return withNoStore(NextResponse.next());
+    return withNoStore(
+      NextResponse.next({
+        request: { headers: requestHeaders },
+      }),
+    );
   }
 
-  if (!loggedIn) {
+  if (!session) {
     return withNoStore(NextResponse.redirect(new URL("/login", request.url)));
   }
 
-  return withNoStore(NextResponse.next());
+  requestHeaders.set("x-deposito-uid", session.uid);
+  return withNoStore(
+    NextResponse.next({
+      request: { headers: requestHeaders },
+    }),
+  );
 }
 
 export const config = {
