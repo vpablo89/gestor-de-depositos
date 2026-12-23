@@ -285,7 +285,10 @@ export function ProductEditorDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[min(90vh,44rem)] overflow-y-auto sm:max-w-xl">
+      <DialogContent
+        overlayClassName="z-[60]"
+        className="z-[60] max-h-[min(90vh,44rem)] overflow-y-auto sm:max-w-xl"
+      >
         <DialogHeader>
           <DialogTitle>
             {addingPresentation
@@ -490,7 +493,6 @@ export function ProductEditorDialog({
                     inputMode="decimal"
                     value={contentAmount}
                     onChange={(event) => setContentAmount(event.target.value)}
-                    placeholder="Ej. 12,5"
                     required
                   />
                 </div>
@@ -562,7 +564,6 @@ export function ProductEditorDialog({
             <Input
               id="editor_photo"
               value={draft.photo_url}
-              placeholder="Enlace de la imagen, si ya lo tenés"
               onChange={(event) => setField("photo_url", event.target.value)}
             />
           </div>
@@ -571,7 +572,6 @@ export function ProductEditorDialog({
             <textarea
               id="editor_graphic"
               value={draft.physical_details}
-              placeholder="Cómo se ve el producto, el embalaje o una referencia visual"
               onChange={(event) =>
                 setField("physical_details", event.target.value)
               }

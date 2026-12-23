@@ -9,7 +9,6 @@ import { ProductEditorDialog } from "@/components/product-editor-dialog";
 import { Button } from "@/components/ui/button";
 import {
   matchesProductSearch,
-  PRODUCT_SEARCH_HINT,
   PRODUCT_SEARCH_PLACEHOLDER,
   productSearchReady,
 } from "@/lib/product-search";
@@ -127,13 +126,11 @@ export function CatalogSearch({
             </button>
           ))}
         </div>
-        {!searching ? (
-          <p className="text-sm text-[#5d7479]">{PRODUCT_SEARCH_HINT}</p>
-        ) : (
+        {searching ? (
           <p className="text-sm text-[#5d7479]">
             {visible.length} resultado{visible.length === 1 ? "" : "s"}
           </p>
-        )}
+        ) : null}
       </div>
 
       {visible.length === 0 ? (

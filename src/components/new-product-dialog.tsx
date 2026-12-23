@@ -289,7 +289,6 @@ export function NewProductDialog({
                   id="new-product-electrode-type"
                   value={electrodeType}
                   onChange={(event) => setElectrodeType(event.target.value)}
-                  placeholder="6013"
                   required
                 />
               </div>
@@ -396,12 +395,8 @@ export function NewProductDialog({
                       inputMode="decimal"
                       value={contentAmount}
                       onChange={(event) => setContentAmount(event.target.value)}
-                      placeholder="Ej. 12,5"
                       required
                     />
-                    <p className="text-xs text-[#5d7479]">
-                      Se pueden ingresar números con decimales.
-                    </p>
                   </div>
                   {presentation === "caja" ? (
                     <div className="space-y-1.5">
@@ -411,7 +406,6 @@ export function NewProductDialog({
                         inputMode="numeric"
                         value={boxCount}
                         onChange={(event) => setBoxCount(event.target.value)}
-                        placeholder="Ej. 2"
                         required
                       />
                       {boxTotalLabel(boxCount, contentAmount, contentUnit) ? (

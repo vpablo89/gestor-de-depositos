@@ -18,12 +18,12 @@ import { PackingOptionPicker } from "@/components/packing-option-picker";
 import { canWrite, ROLE_LABELS } from "@/lib/roles";
 import { MovementConfirmDialog } from "@/components/movement-confirm-dialog";
 import { NewProductDialog } from "@/components/new-product-dialog";
+import { ProductEditorDialog } from "@/components/product-editor-dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
   matchesProductSearch,
-  PRODUCT_SEARCH_HINT,
   PRODUCT_SEARCH_PLACEHOLDER,
   productSearchReady,
 } from "@/lib/product-search";
@@ -61,13 +61,16 @@ export function RegisterOperationForm({
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [createdProducts, setCreatedProducts] = useState<Product[]>([]);
   const [createOpen, setCreateOpen] = useState(false);
+  const [completingSketch, setCompletingSketch] = useState(false);
 
   const catalog = useMemo(() => {
     const known = new Set(products.map((item) => item.id));
-    return [
+    const merged = [
       ...createdProducts.filter((item) => !known.has(item.id)),
       ...products,
     ];
+    const overrides = new Map(createdProducts.map((item) => [item.id, item]));
+    return merged.map((item) => overrides.get(item.id) ?? item);
   }, [createdProducts, products]);
   const matches = useMemo(() => {
     if (!productSearchReady(query)) return [];
@@ -287,9 +290,6 @@ export function RegisterOperationForm({
           }}
           placeholder={PRODUCT_SEARCH_PLACEHOLDER}
         />
-        {productId === "" && !productSearchReady(query) ? (
-          <p className="mt-1 text-sm text-[#5d7479]">{PRODUCT_SEARCH_HINT}</p>
-        ) : null}
         {productId === "" && productSearchReady(query) && groupedMatches.length === 0 ? (
           <p className="mt-1 text-sm text-[#5d7479]">
             No hay coincidencias para “{query.trim()}”.
@@ -299,6 +299,22 @@ export function RegisterOperationForm({
           <p className="mt-1 text-sm text-[#5d7479]">
             {formatPresentation(product)}
           </p>
+        ) : null}
+        {product && isProductSketch(product) ? (
+          <div className="mt-2 space-y-3 rounded-2xl bg-[#fff7f2] p-3">
+            <p className="text-sm text-[#c45c26]">
+              Este producto todavía es un boceto. Completá el envase y la
+              presentación antes de cargar unidades.
+            </p>
+            <Button
+              type="button"
+              variant="outline"
+              className="w-full"
+              onClick={() => setCompletingSketch(true)}
+            >
+              Completar envase y presentación
+            </Button>
+          </div>
         ) : null}
         {product ? (
           <div className="mt-2">
@@ -415,7 +431,6 @@ export function RegisterOperationForm({
           inputMode="numeric"
           value={newPallet}
           onChange={(event) => setNewPallet(event.target.value)}
-          placeholder="Si lo completás, el destino es este pallet"
         />
       </div>
       <Button type="button" disabled={pending} onClick={requestSubmit}>
@@ -468,6 +483,20 @@ export function RegisterOperationForm({
           setCreatedProducts((current) => [created, ...current]);
           onProductCreated?.(created);
           chooseProduct(created);
+        }}
+      />
+      <ProductEditorDialog
+        open={completingSketch}
+        product={product}
+        onOpenChange={setCompletingSketch}
+        onSaved={(saved) => {
+          setCreatedProducts((current) => [
+            saved,
+            ...current.filter((item) => item.id !== saved.id),
+          ]);
+          onProductCreated?.(saved);
+          chooseProduct(saved);
+          setCompletingSketch(false);
         }}
       />
     </section>

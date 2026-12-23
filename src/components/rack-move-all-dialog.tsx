@@ -205,7 +205,6 @@ export function RackMoveAllDialog({
                 setNewPallet(event.target.value);
                 if (event.target.value.trim()) setToId("");
               }}
-              placeholder="Si lo completás, el destino es este pallet"
             />
           </div>
 

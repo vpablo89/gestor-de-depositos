@@ -39,20 +39,19 @@ export function ProductCreateForm({ user }: { user: SessionUser }) {
       <h3 className="font-heading text-xl text-[#0b1d22]">Nuevo producto</h3>
       <div className="grid gap-3 sm:grid-cols-2">
         {[
-          ["numeric_code", "Código", "00009"],
-          ["code", "Código de catálogo", "ALM-010"],
-          ["description_es", "Descripción (ES)", "Nombre en español"],
-          ["description_en", "Description (EN)", "English name"],
-          ["brand", "Marca", "Marca"],
-          ["category", "Categoría", "Categoría"],
-          ["photo_url", "URL de foto", "https://..."],
-        ].map(([name, label, placeholder]) => (
+          ["numeric_code", "Código"],
+          ["code", "Código de catálogo"],
+          ["description_es", "Descripción (ES)"],
+          ["description_en", "Description (EN)"],
+          ["brand", "Marca"],
+          ["category", "Categoría"],
+          ["photo_url", "URL de foto"],
+        ].map(([name, label]) => (
           <div key={name} className="space-y-1.5">
             <Label htmlFor={name}>{label}</Label>
             <Input
               id={name}
               name={name}
-              placeholder={placeholder}
               required={name === "code" || name.startsWith("description")}
               inputMode={name === "numeric_code" ? "numeric" : undefined}
               maxLength={name === "numeric_code" ? 5 : undefined}
@@ -96,7 +95,6 @@ export function ProductCreateForm({ user }: { user: SessionUser }) {
           <Input
             id="physical_details"
             name="physical_details"
-            placeholder="Embalaje, fragilidad, apilado…"
           />
         </div>
       </div>

@@ -20,7 +20,6 @@ import {
 } from "@/lib/pickup";
 import {
   matchesProductSearch,
-  PRODUCT_SEARCH_HINT,
   PRODUCT_SEARCH_PLACEHOLDER,
   productSearchReady,
 } from "@/lib/product-search";
@@ -160,9 +159,6 @@ export function WithdrawAddProduct({
     <div className="space-y-3 rounded-2xl border border-[#d7e4e7] bg-[#f7fbfc] p-3">
       <div>
         <p className="text-sm font-medium text-[#0b1d22]">Agregar producto</p>
-        <p className="text-xs text-[#5d7479]">
-          Buscá otro producto con stock para retirarlo en el mismo movimiento.
-        </p>
       </div>
       <div className="relative">
         <Label htmlFor="withdraw-add-product">Producto</Label>
@@ -176,9 +172,6 @@ export function WithdrawAddProduct({
           }}
           placeholder={PRODUCT_SEARCH_PLACEHOLDER}
         />
-        {productId === "" && !productSearchReady(query) ? (
-          <p className="mt-1 text-xs text-[#5d7479]">{PRODUCT_SEARCH_HINT}</p>
-        ) : null}
         {productId === "" &&
         productSearchReady(query) &&
         groupedMatches.length === 0 ? (

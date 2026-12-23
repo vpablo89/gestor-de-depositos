@@ -25,7 +25,6 @@ import {
 import { PackingOptionPicker } from "@/components/packing-option-picker";
 import {
   matchesProductSearch,
-  PRODUCT_SEARCH_HINT,
   PRODUCT_SEARCH_PLACEHOLDER,
   productSearchReady,
 } from "@/lib/product-search";
@@ -352,11 +351,9 @@ export function PanelQuickSearch({
             aria-label="Buscar productos"
           />
         </div>
-        {!searching ? (
+        {!searching && mode === "retirar" ? (
           <p className="mt-2 text-sm text-[#5d7479]">
-            {mode === "retirar"
-              ? "Solo aparecen productos con stock mayor a 0."
-              : PRODUCT_SEARCH_HINT}
+            Solo aparecen productos con stock mayor a 0.
           </p>
         ) : null}
         </>

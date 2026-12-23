@@ -54,7 +54,6 @@ export function LoginForm() {
             type="email"
             autoComplete="username"
             required
-            placeholder="nombre@empresa.com"
           />
         </div>
 

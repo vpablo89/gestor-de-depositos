@@ -34,6 +34,7 @@ import {
 } from "@/lib/product-search";
 import { canWrite } from "@/lib/roles";
 import { NewProductDialog } from "@/components/new-product-dialog";
+import { ProductEditorDialog } from "@/components/product-editor-dialog";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -462,6 +463,7 @@ export function RackIntakeDialog({
   const [pending, setPending] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
   const [createName, setCreateName] = useState("");
+  const [completingSketch, setCompletingSketch] = useState(false);
 
   const locationId = slot ? `rack:${slot.slot.id}` : "";
   const locationLabel = slot
@@ -487,6 +489,7 @@ export function RackIntakeDialog({
       setFromId("");
       setRelatedId("");
       setError(null);
+      setCompletingSketch(false);
     }
   }, [open]);
 
@@ -691,10 +694,6 @@ export function RackIntakeDialog({
 
               {kind === "proveedor" ? (
                 <div className="space-y-3 rounded-2xl border border-[#e7eff1] bg-[#f7fbfc] p-3">
-                  <p className="text-sm text-[#5d7479]">
-                    Los datos del remito son opcionales y se pueden completar
-                    después.
-                  </p>
                   <div className="space-y-1.5">
                     <Label htmlFor="rack-proveedor">Nombre del proveedor</Label>
                     <Input
@@ -795,10 +794,20 @@ export function RackIntakeDialog({
               isProductSketch(
                 (kind === "devolucion" ? related?.product : product) as Product,
               ) ? (
-                <p className="rounded-2xl bg-[#fff7f2] p-3 text-sm text-[#c45c26]">
-                  Este producto todavía es un boceto. Completá el envase y la
-                  presentación en Productos antes de cargar unidades.
-                </p>
+                <div className="space-y-3 rounded-2xl bg-[#fff7f2] p-3">
+                  <p className="text-sm text-[#c45c26]">
+                    Este producto todavía es un boceto. Completá el envase y la
+                    presentación antes de cargar unidades.
+                  </p>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    className="w-full"
+                    onClick={() => setCompletingSketch(true)}
+                  >
+                    Completar envase y presentación
+                  </Button>
+                </div>
               ) : null}
 
               {(kind === "devolucion" ? related : product) &&
@@ -808,13 +817,6 @@ export function RackIntakeDialog({
                   : product) as Product,
               ) ? (
                 <div className="space-y-3">
-                  {kind !== "devolucion" && kind !== "interno" ? (
-                    <p className="text-sm text-[#5d7479]">
-                      Si las cajas traen otra cantidad, cambiala o agregá otra
-                      línea. Por ejemplo, una caja de 1.600 unidades y otra de
-                      800.
-                    </p>
-                  ) : null}
                   {packingLines.map((line, index) => (
                     <div key={`packing-${index}`} className="space-y-2">
                       {packingLines.length > 1 ? (
@@ -883,6 +885,35 @@ export function RackIntakeDialog({
           setProduct(created);
           setPackingLines([packingFromSelection(created)]);
           setCreateOpen(false);
+        }}
+      />
+      <ProductEditorDialog
+        open={completingSketch}
+        product={
+          (kind === "devolucion" ? related?.product : product) ?? null
+        }
+        onOpenChange={setCompletingSketch}
+        onSaved={(saved) => {
+          setCatalog((current) =>
+            current.some((item) => item.id === saved.id)
+              ? current.map((item) => (item.id === saved.id ? saved : item))
+              : [...current, saved],
+          );
+          if (kind === "devolucion") {
+            setMovements((current) =>
+              current.map((item) =>
+                item.product.id === saved.id
+                  ? { ...item, product: saved }
+                  : item,
+              ),
+            );
+          } else {
+            setProduct(saved);
+          }
+          setPackingLines([packingFromSelection(saved)]);
+          setError(null);
+          setCompletingSketch(false);
+          router.refresh();
         }}
       />
     </>

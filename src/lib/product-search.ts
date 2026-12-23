@@ -2,11 +2,7 @@ import type { Product } from "@/lib/types";
 
 export const MIN_PRODUCT_SEARCH = 2;
 
-export const PRODUCT_SEARCH_HINT =
-  "Escribí al menos 2 caracteres para buscar por código, nombre, marca o categoría. El espacio o * encadenan claves: electrodo platea y elec*con*6010 encuentran productos con esas partes.";
-
-export const PRODUCT_SEARCH_PLACEHOLDER =
-  "Código o texto, electrodo platea o elec*con*6010 (mín. 2 caracteres)";
+export const PRODUCT_SEARCH_PLACEHOLDER = "Buscar";
 
 export function productSearchReady(query: string): boolean {
   return query.trim().length >= MIN_PRODUCT_SEARCH;

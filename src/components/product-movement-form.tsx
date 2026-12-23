@@ -21,7 +21,6 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
   matchesProductSearch,
-  PRODUCT_SEARCH_HINT,
   PRODUCT_SEARCH_PLACEHOLDER,
   productSearchReady,
 } from "@/lib/product-search";
@@ -454,9 +453,6 @@ export function ProductMovementForm({
           onChange={(event) => setProductQuery(event.target.value)}
           placeholder={PRODUCT_SEARCH_PLACEHOLDER}
         />
-        {!productSearchReady(productQuery) ? (
-          <p className="text-sm text-[#5d7479]">{PRODUCT_SEARCH_HINT}</p>
-        ) : null}
         {productSearchReady(productQuery) ? (
           productMatches.length === 0 ? (
             <p className="text-sm text-[#5d7479]">
@@ -555,11 +551,6 @@ export function ProductMovementForm({
               ))
             )}
           </select>
-          {canWrite(user.role) ? (
-            <p className="text-xs text-[#5d7479]">
-              Por defecto: usuario de la sesión ({user.name})
-            </p>
-          ) : null}
         </div>
 
         <div className="space-y-3 sm:col-span-2">
@@ -629,13 +620,12 @@ export function ProductMovementForm({
               )}
             </div>
           </div>
-          <p className="text-xs text-[#5d7479]">
-            {inBoxes
-              ? boxCount != null && unitsPerBox != null
-                ? `${countLabel(boxCount, "caja", "cajas")} × ${unitsPerBox} u. = ${countLabel(boxCount * unitsPerBox, "unidad", "unidades")}`
-                : "Completá cajas y unidades por caja para ver la cantidad total."
-              : "Si no viene en cajas, ingresá la cantidad total de unidades."}
-          </p>
+          {inBoxes && boxCount != null && unitsPerBox != null ? (
+            <p className="text-xs text-[#5d7479]">
+              {countLabel(boxCount, "caja", "cajas")} × {unitsPerBox} u. ={" "}
+              {countLabel(boxCount * unitsPerBox, "unidad", "unidades")}
+            </p>
+          ) : null}
         </div>
 
         <div className="space-y-1.5">
@@ -719,7 +709,6 @@ export function ProductMovementForm({
                   id="panel_pallet"
                   inputMode="numeric"
                   value={palletNumber}
-                  placeholder="Ej: 14"
                   onChange={(event) =>
                     setPalletNumber(event.target.value.replace(/\D/g, ""))
                   }
@@ -758,13 +747,6 @@ export function ProductMovementForm({
               </select>
             </>
           )}
-          <p className="text-xs text-[#5d7479]">
-            {selectedPlace?.kind === "playa"
-              ? "La playa no tiene lugar asignado. Indicá el número de pallet."
-              : movementType === "entrada"
-                ? "Después elegís la posición de ese rack o estantería."
-                : "Solo se listan las posiciones que tienen este producto."}
-          </p>
         </div>
       </div>
 
@@ -793,16 +775,9 @@ export function ProductMovementForm({
           </div>
           {inboundKind === "proveedor" ? (
             <div className="grid gap-3 sm:grid-cols-2">
-              <p className="text-xs text-[#5d7479] sm:col-span-2">
-                Los datos del remito son opcionales y se pueden completar después.
-              </p>
               <div className="space-y-1.5 sm:col-span-2">
                 <Label htmlFor="proveedor_nombre">Nombre del proveedor</Label>
-                <Input
-                  id="proveedor_nombre"
-                  name="proveedor_nombre"
-                  placeholder="Proveedor"
-                />
+                <Input id="proveedor_nombre" name="proveedor_nombre" />
               </div>
               <div className="space-y-1.5">
                 <Label htmlFor="remito_fecha">Fecha del remito</Label>
@@ -810,29 +785,17 @@ export function ProductMovementForm({
               </div>
               <div className="space-y-1.5">
                 <Label htmlFor="remito_numero">Número de remito</Label>
-                <Input
-                  id="remito_numero"
-                  name="remito_numero"
-                  placeholder="Ej: R-45821"
-                />
+                <Input id="remito_numero" name="remito_numero" />
               </div>
               <div className="space-y-1.5 sm:col-span-2">
                 <Label htmlFor="remito_detalle">Detalle del remito</Label>
-                <Input
-                  id="remito_detalle"
-                  name="remito_detalle"
-                  placeholder="Descripción según remito"
-                />
+                <Input id="remito_detalle" name="remito_detalle" />
               </div>
             </div>
           ) : (
             <div className="space-y-1.5">
               <Label htmlFor="movimiento_comentario_in">Comentarios</Label>
-              <Input
-                id="movimiento_comentario_in"
-                name="movimiento_comentario"
-                placeholder="Motivo u observaciones del ingreso"
-              />
+              <Input id="movimiento_comentario_in" name="movimiento_comentario" />
             </div>
           )}
         </div>
@@ -863,21 +826,12 @@ export function ProductMovementForm({
           {outboundKind === "cliente" ? (
             <div className="space-y-1.5">
               <Label htmlFor="cliente_nombre">Nombre del cliente</Label>
-              <Input
-                id="cliente_nombre"
-                name="cliente_nombre"
-                placeholder="Nombre o razón social"
-                required
-              />
+              <Input id="cliente_nombre" name="cliente_nombre" required />
             </div>
           ) : null}
           <div className="space-y-1.5">
             <Label htmlFor="movimiento_comentario_out">Comentarios</Label>
-            <Input
-              id="movimiento_comentario_out"
-              name="movimiento_comentario"
-              placeholder="Observaciones de la salida"
-            />
+            <Input id="movimiento_comentario_out" name="movimiento_comentario" />
           </div>
         </div>
       )}

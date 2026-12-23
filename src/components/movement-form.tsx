@@ -198,9 +198,6 @@ export function MovementForm({
         </div>
         <div className="space-y-1.5">
           <Label htmlFor="quantity">Cantidad</Label>
-          <p className="text-xs text-[#5d7479]">
-            Si el producto viene en cajas por kg, ingresá la cantidad de cajas.
-          </p>
           <Input
             id="quantity"
             name="quantity"
@@ -224,12 +221,11 @@ export function MovementForm({
           <Input
             id="location_label"
             name="location_label"
-            placeholder="Ej: Rack Este P3 N2"
           />
         </div>
         <div className="space-y-1.5 sm:col-span-2">
           <Label htmlFor="notes">Notas</Label>
-          <Input id="notes" name="notes" placeholder="Observaciones" />
+          <Input id="notes" name="notes" />
         </div>
       </div>
       {error ? (

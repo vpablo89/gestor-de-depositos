@@ -106,7 +106,6 @@ export function CategoryPicker({
           id={id}
           value={value}
           onChange={(event) => onChange(event.target.value)}
-          placeholder="Ferretería / Rubro / Tipo"
           required
         />
       ) : (
