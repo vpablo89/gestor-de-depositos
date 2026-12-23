@@ -7,6 +7,7 @@ import {
   formatElectrodeDiameter,
   isElectrodeText,
 } from "@/lib/electrodes";
+import { PRODUCT_CATEGORIES, isProductCategory } from "@/lib/categories";
 import {
   BAG_UNITS,
   BOX_UNITS,
@@ -14,6 +15,8 @@ import {
   CONTAINER_UNITS,
   PRESENTATIONS,
   TAMBOR_LITERS,
+  parsePositiveAmount,
+  parsePositiveInteger,
   presentationDetails,
 } from "@/lib/presentation";
 import type { PresentationUnit, Product, ProductPresentation } from "@/lib/types";
@@ -25,7 +28,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { CategoryPicker } from "@/components/category-picker";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 
@@ -69,16 +71,36 @@ function amountLabel(
   return "Unidades por caja";
 }
 
+function formatTotal(value: number): string {
+  return new Intl.NumberFormat("es-AR", { maximumFractionDigits: 3 }).format(
+    value,
+  );
+}
+
+function boxTotalLabel(
+  boxes: string,
+  amount: string,
+  unit: PresentationUnit | "",
+): string | null {
+  const boxCount = parsePositiveInteger(boxes);
+  const perBox = parsePositiveAmount(amount);
+  if (boxCount == null || perBox == null) return null;
+  const total = boxCount * perBox;
+  if (unit === "kg") return `${formatTotal(total)} kg en total`;
+  if (unit === "litros") {
+    return `${formatTotal(total)} ${total === 1 ? "litro" : "litros"} en total`;
+  }
+  return `${formatTotal(total)} ${total === 1 ? "unidad" : "unidades"} en total`;
+}
+
 export function NewProductDialog({
   open,
   initialName,
-  categories,
   onOpenChange,
   onCreated,
 }: {
   open: boolean;
   initialName: string;
-  categories: string[];
   onOpenChange: (open: boolean) => void;
   onCreated: (product: Product) => void;
 }) {
@@ -88,6 +110,7 @@ export function NewProductDialog({
   const [presentation, setPresentation] = useState<ProductPresentation | "">("");
   const [contentUnit, setContentUnit] = useState<PresentationUnit | "">("");
   const [contentAmount, setContentAmount] = useState("");
+  const [boxCount, setBoxCount] = useState("");
   const [electrodeDiameter, setElectrodeDiameter] = useState("");
   const [electrodeType, setElectrodeType] = useState("");
   const [electrodeLength, setElectrodeLength] = useState(
@@ -105,6 +128,7 @@ export function NewProductDialog({
     setPresentation("");
     setContentUnit("");
     setContentAmount("");
+    setBoxCount("");
     setElectrodeDiameter("");
     setElectrodeType("");
     setElectrodeLength(String(DEFAULT_ELECTRODE_LENGTH_CM));
@@ -114,6 +138,7 @@ export function NewProductDialog({
   function choosePresentation(next: ProductPresentation) {
     setPresentation(next);
     setContentAmount("");
+    setBoxCount("");
     setContentUnit(
       next === "lata" || next === "tambor"
         ? "litros"
@@ -133,7 +158,7 @@ export function NewProductDialog({
       setError("Ingresá la descripción");
       return;
     }
-    if (!category.trim()) {
+    if (!isProductCategory(category)) {
       setError("Elegí la categoría");
       return;
     }
@@ -152,6 +177,10 @@ export function NewProductDialog({
       );
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "Revisá la presentación");
+      return;
+    }
+    if (selectedPresentation === "caja" && parsePositiveInteger(boxCount) == null) {
+      setError("Indicá cuántas cajas hay");
       return;
     }
     setPending(true);
@@ -218,12 +247,23 @@ export function NewProductDialog({
               required
             />
           </div>
-          <CategoryPicker
-            id="new-product-category"
-            categories={categories}
-            value={category}
-            onChange={setCategory}
-          />
+          <div className="space-y-1.5">
+            <Label htmlFor="new-product-category">Categoría</Label>
+            <select
+              id="new-product-category"
+              value={category}
+              onChange={(event) => setCategory(event.target.value)}
+              required
+              className="h-10 w-full rounded-xl border border-[#d7e4e7] bg-white px-3 text-sm"
+            >
+              <option value="">Elegí la categoría</option>
+              {PRODUCT_CATEGORIES.map((item) => (
+                <option key={item} value={item}>
+                  {item}
+                </option>
+              ))}
+            </select>
+          </div>
           {electrode ? (
             <div className="space-y-3 rounded-2xl bg-[#f7fbfb] p-3">
               <fieldset className="space-y-2">
@@ -272,6 +312,21 @@ export function NewProductDialog({
                   required
                 />
               </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="new-product-electrode-boxes">Cantidad de cajas</Label>
+                <Input
+                  id="new-product-electrode-boxes"
+                  inputMode="numeric"
+                  value={boxCount}
+                  onChange={(event) => setBoxCount(event.target.value)}
+                  required
+                />
+              </div>
+              {boxTotalLabel(boxCount, contentAmount, "kg") ? (
+                <p className="text-sm font-medium text-[#0b1d22]">
+                  {boxTotalLabel(boxCount, contentAmount, "kg")}
+                </p>
+              ) : null}
             </div>
           ) : null}
           {electrode ? null : (
@@ -327,25 +382,45 @@ export function NewProductDialog({
                 </div>
               </fieldset>
               {contentUnit ? (
-                <div className="space-y-1.5">
-                  <Label htmlFor="new-product-content-amount">
-                    {presentation === "balde" || presentation === "bidon"
-                      ? contentUnit === "kg"
-                        ? `Kg por ${presentation === "balde" ? "balde" : "bidón"}`
-                        : `Litros por ${presentation === "balde" ? "balde" : "bidón"}`
-                      : amountLabel(presentation, contentUnit)}
-                  </Label>
-                  <Input
-                    id="new-product-content-amount"
-                    inputMode="decimal"
-                    value={contentAmount}
-                    onChange={(event) => setContentAmount(event.target.value)}
-                    placeholder="Ej. 12,5"
-                    required
-                  />
-                  <p className="text-xs text-[#5d7479]">
-                    Se pueden ingresar números con decimales.
-                  </p>
+                <div className="space-y-3">
+                  <div className="space-y-1.5">
+                    <Label htmlFor="new-product-content-amount">
+                      {presentation === "balde" || presentation === "bidon"
+                        ? contentUnit === "kg"
+                          ? `Kg por ${presentation === "balde" ? "balde" : "bidón"}`
+                          : `Litros por ${presentation === "balde" ? "balde" : "bidón"}`
+                        : amountLabel(presentation, contentUnit)}
+                    </Label>
+                    <Input
+                      id="new-product-content-amount"
+                      inputMode="decimal"
+                      value={contentAmount}
+                      onChange={(event) => setContentAmount(event.target.value)}
+                      placeholder="Ej. 12,5"
+                      required
+                    />
+                    <p className="text-xs text-[#5d7479]">
+                      Se pueden ingresar números con decimales.
+                    </p>
+                  </div>
+                  {presentation === "caja" ? (
+                    <div className="space-y-1.5">
+                      <Label htmlFor="new-product-boxes">Cantidad de cajas</Label>
+                      <Input
+                        id="new-product-boxes"
+                        inputMode="numeric"
+                        value={boxCount}
+                        onChange={(event) => setBoxCount(event.target.value)}
+                        placeholder="Ej. 2"
+                        required
+                      />
+                      {boxTotalLabel(boxCount, contentAmount, contentUnit) ? (
+                        <p className="text-sm font-medium text-[#0b1d22]">
+                          {boxTotalLabel(boxCount, contentAmount, contentUnit)}
+                        </p>
+                      ) : null}
+                    </div>
+                  ) : null}
                 </div>
               ) : null}
             </div>

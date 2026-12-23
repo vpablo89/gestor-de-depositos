@@ -15,16 +15,25 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { t } from "@/lib/labels";
-import { describeStock, formatPresentation } from "@/lib/presentation";
+import {
+  catalogProductKey,
+  describeGroupedStock,
+  describeStock,
+  formatPresentation,
+  groupCatalogProducts,
+} from "@/lib/presentation";
+import { PackingOptionPicker } from "@/components/packing-option-picker";
 import {
   matchesProductSearch,
   PRODUCT_SEARCH_HINT,
   PRODUCT_SEARCH_PLACEHOLDER,
   productSearchReady,
 } from "@/lib/product-search";
+import { canViewReports } from "@/lib/roles";
 import { MovementHistory } from "@/components/movement-history";
 import { RegisterOperationForm } from "@/components/register-operation-form";
 import { WithdrawProduct } from "@/components/withdraw-product";
+import { WithdrawSuccessAlert } from "@/components/withdraw-success-alert";
 
 type QuickMode = "stock" | "retirar" | "registro" | "historial";
 
@@ -32,7 +41,7 @@ const QUICK_MODES: Array<{ id: QuickMode; label: string }> = [
   { id: "stock", label: "Consultar stock" },
   { id: "retirar", label: "Retirar producto/s" },
   { id: "registro", label: "Registrar entradas / movimientos internos" },
-  { id: "historial", label: "Ver historial de movimientos" },
+  { id: "historial", label: "Ver reportes de movimientos" },
 ];
 
 const RECENT_PRODUCTS_KEY = "deposito.productSearches.v2";
@@ -116,6 +125,10 @@ export function PanelQuickSearch({
   const [recent, setRecent] = useState<RecentProduct[]>([]);
   const [mode, setMode] = useState<QuickMode>("stock");
   const [includeZeroStock, setIncludeZeroStock] = useState(false);
+  const [withdrawSuccess, setWithdrawSuccess] = useState<string | null>(null);
+  const quickModes = canViewReports(user.role)
+    ? QUICK_MODES
+    : QUICK_MODES.filter((item) => item.id !== "historial");
   const trimmedQuery = query.trim();
   const searching = productSearchReady(trimmedQuery);
   const usesSearch = mode === "stock" || mode === "retirar";
@@ -167,9 +180,13 @@ export function PanelQuickSearch({
       return true;
     });
   }, [catalog, includeZeroStock, mode, searching, trimmedQuery]);
+  const groupedResults = useMemo(
+    () => groupCatalogProducts(results),
+    [results],
+  );
 
   const recentProducts = useMemo(() => {
-    const seen = new Set<string>();
+    const seenKeys = new Set<string>();
     const items: Product[] = [];
     for (const item of recent) {
       const legacyQuery = item.query ?? "";
@@ -180,11 +197,17 @@ export function PanelQuickSearch({
           : [];
       if (matches.length !== 1) continue;
       const product = matches[0];
-      if (seen.has(product.id)) continue;
-      if (!includeZeroStock && product.stock <= 0) continue;
-      seen.add(product.id);
-      items.push(product);
-      if (items.length >= RECENT_SEARCH_LIMIT) break;
+      const key = catalogProductKey(product);
+      if (seenKeys.has(key)) continue;
+      const siblings = catalog.filter((entry) => {
+        if (catalogProductKey(entry) !== key) return false;
+        if (!includeZeroStock && entry.stock <= 0) return false;
+        return true;
+      });
+      if (siblings.length === 0) continue;
+      seenKeys.add(key);
+      items.push(...siblings);
+      if (seenKeys.size >= RECENT_SEARCH_LIMIT) break;
     }
     return items;
   }, [catalog, includeZeroStock, recent]);
@@ -211,6 +234,19 @@ export function PanelQuickSearch({
     selectedId != null
       ? (catalog.find((p) => p.id === selectedId) ?? null)
       : null;
+  const selectedVariants = useMemo(() => {
+    if (!selected) return [];
+    const key = catalogProductKey(selected);
+    return groupCatalogProducts(
+      catalog.filter((product) => {
+        if (catalogProductKey(product) !== key) return false;
+        if (mode === "retirar" || (mode === "stock" && !includeZeroStock)) {
+          return product.stock > 0 || product.id === selected.id;
+        }
+        return true;
+      }),
+    )[0] ?? [selected];
+  }, [catalog, includeZeroStock, mode, selected]);
 
   function clearSearch() {
     setQuery("");
@@ -232,7 +268,7 @@ export function PanelQuickSearch({
               Menú rápido
             </p>
             <h2 className="font-heading text-xl text-[#0b1d22]">
-              {QUICK_MODES.find((item) => item.id === mode)?.label}
+              {quickModes.find((item) => item.id === mode)?.label}
             </h2>
           </div>
           {usesSearch && (searching || selected) ? (
@@ -250,7 +286,7 @@ export function PanelQuickSearch({
         </div>
         <fieldset className="mb-4 flex flex-wrap gap-2">
           <legend className="sr-only">Acción del menú rápido</legend>
-          {QUICK_MODES.map((item) => (
+          {quickModes.map((item) => (
             <label
               key={item.id}
               className={`cursor-pointer rounded-full px-3 py-1.5 text-sm ${
@@ -339,21 +375,37 @@ export function PanelQuickSearch({
           }
         />
       ) : mode === "historial" ? (
-        <MovementHistory />
+        canViewReports(user.role) ? (
+          <MovementHistory />
+        ) : (
+          <p className="rounded-3xl border border-[#d7e4e7] bg-white p-5 text-sm text-[#5d7479]">
+            Los reportes de movimientos los consultan administradores,
+            propietarios o encargados.
+          </p>
+        )
       ) : searching ? (
         selected && mode === "retirar" ? (
           <WithdrawProduct
             product={selected}
+            variants={selectedVariants}
+            catalog={catalog}
             user={user}
             onBack={() => setSelectedId(null)}
-            onStockUpdated={(stock) =>
-              setStockOverrides((prev) => ({ ...prev, [selected.id]: stock }))
+            onSelectVariant={(product) => setSelectedId(product.id)}
+            onStockUpdated={(productId, stock) =>
+              setStockOverrides((prev) => ({ ...prev, [productId]: stock }))
             }
+            onCompleted={(summary) => {
+              clearSearch();
+              setWithdrawSuccess(summary);
+            }}
           />
         ) : selected ? (
           <ProductSearchDetail
             product={selected}
+            variants={selectedVariants}
             onBack={() => setSelectedId(null)}
+            onSelectVariant={(product) => setSelectedId(product.id)}
             onWithdraw={() => withdrawProduct(selected)}
           />
         ) : results.length === 0 ? (
@@ -372,10 +424,11 @@ export function PanelQuickSearch({
         ) : (
           <div className="mx-auto w-full max-w-3xl space-y-3">
             <p className="text-sm text-[#5d7479]">
-              {results.length} resultado{results.length === 1 ? "" : "s"}
+              {groupedResults.length} resultado
+              {groupedResults.length === 1 ? "" : "s"}
             </p>
             <ProductResultList
-              products={results}
+              groups={groupedResults}
               onOpen={openProduct}
               onWithdraw={withdrawProduct}
             />
@@ -398,7 +451,7 @@ export function PanelQuickSearch({
             </p>
           ) : (
             <ProductResultList
-              products={recentProducts}
+              groups={groupCatalogProducts(recentProducts)}
               onOpen={openProduct}
               onWithdraw={withdrawProduct}
             />
@@ -409,6 +462,11 @@ export function PanelQuickSearch({
           Buscá un producto con stock para ver en qué lugar está y retirarlo.
         </p>
       )}
+      <WithdrawSuccessAlert
+        open={withdrawSuccess != null}
+        summary={withdrawSuccess ?? ""}
+        onClose={() => setWithdrawSuccess(null)}
+      />
     </div>
   );
 }
@@ -469,23 +527,43 @@ function ProductPhotoThumb({
 }
 
 function ProductResultList({
-  products,
+  groups,
   onOpen,
   onWithdraw,
 }: {
-  products: Product[];
+  groups: Product[][];
   onOpen: (product: Product) => void;
   onWithdraw: (product: Product) => void;
 }) {
   return (
     <ul className="overflow-hidden rounded-3xl border border-[#d7e4e7] bg-white">
-      {products.map((product) => {
-        const stock = Math.max(0, product.stock);
-        const stockInfo = describeStock(product, stock);
+      {groups.map((group) => {
+        const product = group[0];
+        if (!product) return null;
+        const stock = group.reduce(
+          (sum, item) => sum + Math.max(0, item.stock),
+          0,
+        );
+        const grouped = describeGroupedStock(
+          group.map((item) => ({
+            product: item,
+            quantity: Math.max(0, item.stock),
+          })),
+        );
+        const stockInfo =
+          group.length === 1
+            ? describeStock(product, Math.max(0, product.stock))
+            : {
+                packages: grouped.packages,
+                perPackage: null,
+                total: grouped.total,
+              };
         const code = product.numeric_code || product.code;
+        const actionProduct =
+          group.find((item) => item.stock > 0) ?? product;
         return (
           <li
-            key={product.id}
+            key={group.map((item) => item.id).join("-")}
             className="border-b border-[#e4eef0] last:border-b-0"
           >
             <div className="flex flex-wrap items-center gap-3 px-3 py-2.5">
@@ -495,22 +573,33 @@ function ProductResultList({
               />
               <button
                 type="button"
-                onClick={() => onOpen(product)}
+                onClick={() => onOpen(actionProduct)}
                 className="min-w-0 flex-1 text-left"
               >
                 <span className="block text-sm text-[#5d7479]">{code}</span>
                 <span className="block font-medium text-[#0b1d22]">
                   {product.description_es}
                 </span>
-                {stockInfo.perPackage && !stockInfo.packages ? (
-                  <span className="block text-xs text-[#1f6f78]">
-                    {stockInfo.perPackage}
-                  </span>
-                ) : formatPresentation(product) && !stockInfo.packages ? (
-                  <span className="block text-xs text-[#1f6f78]">
-                    {formatPresentation(product)}
-                  </span>
-                ) : null}
+                {group.length > 1
+                  ? grouped.variants.map((variant, index) => (
+                      <span
+                        key={group[index]?.id ?? index}
+                        className="mt-0.5 block text-xs text-[#1f6f78]"
+                      >
+                        {[variant.packages, variant.perPackage, variant.total]
+                          .filter(Boolean)
+                          .join(" · ")}
+                      </span>
+                    ))
+                  : stockInfo.perPackage && !stockInfo.packages ? (
+                      <span className="block text-xs text-[#1f6f78]">
+                        {stockInfo.perPackage}
+                      </span>
+                    ) : formatPresentation(product) && !stockInfo.packages ? (
+                      <span className="block text-xs text-[#1f6f78]">
+                        {formatPresentation(product)}
+                      </span>
+                    ) : null}
               </button>
               <span
                 className={`inline-flex min-w-[5.5rem] shrink-0 flex-col items-center rounded-2xl px-3 py-1.5 ${stockBadgeTone(stock)}`}
@@ -543,7 +632,7 @@ function ProductResultList({
               <Button
                 type="button"
                 disabled={stock <= 0}
-                onClick={() => onWithdraw(product)}
+                onClick={() => onWithdraw(actionProduct)}
                 className="bg-[#f0b429] text-[#1a1200] hover:bg-[#e0a61f]"
               >
                 Retirar
@@ -558,15 +647,36 @@ function ProductResultList({
 
 function ProductSearchDetail({
   product,
+  variants,
   onBack,
+  onSelectVariant,
   onWithdraw,
 }: {
   product: Product;
+  variants: Product[];
   onBack: () => void;
+  onSelectVariant: (product: Product) => void;
   onWithdraw: () => void;
 }) {
-  const stock = Math.max(0, product.stock);
-  const stockInfo = describeStock(product, stock);
+  const packingVariants = variants.length > 0 ? variants : [product];
+  const stock = packingVariants.reduce(
+    (sum, item) => sum + Math.max(0, item.stock),
+    0,
+  );
+  const grouped = describeGroupedStock(
+    packingVariants.map((item) => ({
+      product: item,
+      quantity: Math.max(0, item.stock),
+    })),
+  );
+  const stockInfo =
+    packingVariants.length === 1
+      ? describeStock(product, Math.max(0, product.stock))
+      : {
+          packages: grouped.packages,
+          perPackage: null,
+          total: grouped.total,
+        };
   const code = product.numeric_code || product.code;
 
   return (
@@ -624,6 +734,17 @@ function ProductSearchDetail({
           </Button>
         </div>
       </article>
+      <PackingOptionPicker
+        name="detail-packing"
+        variants={packingVariants}
+        selectedId={product.id}
+        onSelect={onSelectVariant}
+      />
+      {packingVariants.length > 1 ? (
+        <p className="text-sm text-[#5d7479]">
+          Stock de la opción elegida: {describeStock(product).total}
+        </p>
+      ) : null}
     </div>
   );
 }

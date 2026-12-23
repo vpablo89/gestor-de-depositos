@@ -11,9 +11,19 @@ import {
   productChoiceLabel,
   quantityFieldLabel,
 } from "@/lib/presentation";
+import { PackingOptionPicker } from "@/components/packing-option-picker";
 import { canWrite } from "@/lib/roles";
 import { levelLabel } from "@/lib/labels";
 import { MovementConfirmDialog } from "@/components/movement-confirm-dialog";
+import { WithdrawConfirmDialog } from "@/components/withdraw-confirm-dialog";
+import type { WithdrawCartLine } from "@/components/withdraw-add-product";
+import type { WithdrawDestinationState } from "@/components/withdraw-destination-fields";
+import {
+  validateWithdrawDestination,
+  withdrawSuccessMeta,
+  withdrawSuccessSummary,
+  type RegisteredWithdrawMovement,
+} from "@/lib/outbound";
 import { rackContentsSummary } from "@/components/rack-move-all-dialog";
 import { Button } from "@/components/ui/button";
 import {
@@ -28,7 +38,11 @@ import { Label } from "@/components/ui/label";
 
 export type RackSlotAction = "retirar" | "mover";
 
-type OutboundKind = "ferreteria" | "cliente" | "sucursal" | "consumo_interno";
+const EMPTY_DESTINATION: WithdrawDestinationState = {
+  kind: "",
+  clienteNombre: "",
+  comentario: "",
+};
 
 function placeName(position: WarehousePosition) {
   return `${position.group} · ${position.label}`;
@@ -58,29 +72,39 @@ export function RackSlotActionsDialog({
   slot,
   product,
   quantityOnSlot,
+  variants = [],
+  products,
   rackId,
   rackName,
   occupancy,
   user,
   onOpenChange,
+  onSelectVariant,
+  onWithdrawn,
 }: {
   open: boolean;
   action: RackSlotAction | null;
   slot: SlotOccupancy | null;
   product: Product | null;
   quantityOnSlot: number;
+  variants?: Array<{ product: Product; quantity: number }>;
+  products: Product[];
   rackId: string;
   rackName: string;
   occupancy: SlotOccupancy[];
   user: SessionUser;
   onOpenChange: (open: boolean) => void;
+  onSelectVariant?: (item: { product: Product; quantity: number }) => void;
+  onWithdrawn?: (summary: string) => void;
 }) {
   const router = useRouter();
   const [positions, setPositions] = useState<WarehousePosition[]>([]);
   const [loading, setLoading] = useState(false);
   const [quantity, setQuantity] = useState("1");
-  const [outboundKind, setOutboundKind] = useState<OutboundKind>("ferreteria");
-  const [clienteNombre, setClienteNombre] = useState("");
+  const [destination, setDestination] =
+    useState<WithdrawDestinationState>(EMPTY_DESTINATION);
+  const [cart, setCart] = useState<WithdrawCartLine[]>([]);
+  const [confirmError, setConfirmError] = useState<string | null>(null);
   const [toId, setToId] = useState("");
   const [newPallet, setNewPallet] = useState("");
   const [moveAll, setMoveAll] = useState(false);
@@ -100,8 +124,9 @@ export function RackSlotActionsDialog({
   useEffect(() => {
     if (!open) {
       setQuantity("1");
-      setOutboundKind("ferreteria");
-      setClienteNombre("");
+      setDestination(EMPTY_DESTINATION);
+      setCart([]);
+      setConfirmError(null);
       setToId("");
       setNewPallet("");
       setMoveAll(false);
@@ -201,8 +226,22 @@ export function RackSlotActionsDialog({
       setError("No hay tanta cantidad en este pallet");
       return;
     }
-    if (action === "retirar" && outboundKind === "cliente" && !clienteNombre.trim()) {
-      setError("Ingresá el nombre del cliente");
+    if (action === "retirar") {
+      if (!product || !slot) return;
+      setError(null);
+      setConfirmError(null);
+      setDestination(EMPTY_DESTINATION);
+      setCart([
+        {
+          product,
+          locationId,
+          locationLabel,
+          locationQuantity: quantityOnSlot,
+          enteredQuantity: Number(quantity),
+          stockQuantity: amount,
+        },
+      ]);
+      setConfirmOpen(true);
       return;
     }
     if (action === "mover") {
@@ -224,6 +263,64 @@ export function RackSlotActionsDialog({
   }
 
   async function submit() {
+    if (action === "retirar") {
+      if (cart.length === 0) return;
+      const destinationError = destination.kind
+        ? validateWithdrawDestination({
+            outbound_kind: destination.kind,
+            cliente_nombre: destination.clienteNombre,
+            movimiento_comentario: destination.comentario,
+          })
+        : "Seleccioná el destino de la mercadería retirada";
+      if (destinationError) {
+        setConfirmError(destinationError);
+        return;
+      }
+      setPending(true);
+      setError(null);
+      setConfirmError(null);
+      const response = await fetch("/api/movements", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          movement_type: "salida",
+          outbound_kind: destination.kind,
+          cliente_nombre: destination.clienteNombre,
+          movimiento_comentario:
+            destination.kind === "otro" ? destination.comentario.trim() : "",
+          items: cart.map((line) => ({
+            product_id: line.product.id,
+            quantity: line.stockQuantity,
+            location_id: line.locationId,
+            location_label: line.locationLabel,
+          })),
+        }),
+      });
+      const body = (await response.json().catch(() => ({}))) as {
+        error?: string;
+        movements?: RegisteredWithdrawMovement[];
+      };
+      setPending(false);
+      if (!response.ok) {
+        setConfirmError(body.error ?? "No se pudo registrar el retiro");
+        return;
+      }
+      const summary = withdrawSuccessSummary(
+        cart,
+        destination,
+        withdrawSuccessMeta(body.movements, user.name),
+      );
+      setQuantity("1");
+      setCart([]);
+      setDestination(EMPTY_DESTINATION);
+      setConfirmError(null);
+      setError(null);
+      setConfirmOpen(false);
+      onOpenChange(false);
+      onWithdrawn?.(summary);
+      router.refresh();
+      return;
+    }
     if (!product || !slot) return;
     if (action === "mover" && moveAll) {
       setPending(true);
@@ -259,37 +356,19 @@ export function RackSlotActionsDialog({
     const response = await fetch("/api/movements", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify(
-        action === "retirar"
-          ? {
-              movement_type: "salida",
-              product_id: product.id,
-              quantity: amount,
-              location_id: locationId,
-              location_label: locationLabel,
-              outbound_kind: outboundKind,
-              cliente_nombre: clienteNombre,
-              movimiento_comentario: "Retiro desde el rack",
-            }
-          : {
-              movement_type: "interno",
-              product_id: product.id,
-              quantity: amount,
-              from_location_id: locationId,
-              to_location_id: destinationId,
-            },
-      ),
+      body: JSON.stringify({
+        movement_type: "interno",
+        product_id: product.id,
+        quantity: amount,
+        from_location_id: locationId,
+        to_location_id: destinationId,
+      }),
     });
     const body = (await response.json().catch(() => ({}))) as { error?: string };
     setPending(false);
     if (!response.ok) {
       setConfirmOpen(false);
-      setError(
-        body.error ??
-          (action === "retirar"
-            ? "No se pudo registrar el retiro"
-            : "No se pudo mover el producto"),
-      );
+      setError(body.error ?? "No se pudo mover el producto");
       return;
     }
     setConfirmOpen(false);
@@ -335,6 +414,24 @@ export function RackSlotActionsDialog({
             </p>
           )}
 
+          {moveAll || !product ? null : (
+            <PackingOptionPicker
+              name="rack-packing"
+              variants={variants.map((item) => ({
+                ...item.product,
+                stock: item.quantity,
+              }))}
+              selectedId={product.id}
+              onSelect={(next) => {
+                const match = variants.find((item) => item.product.id === next.id);
+                if (!match) return;
+                setQuantity("1");
+                setError(null);
+                onSelectVariant?.(match);
+              }}
+            />
+          )}
+
           {loading ? (
             <p className="text-sm text-[#5d7479]">Buscando lugares del producto…</p>
           ) : null}
@@ -377,36 +474,7 @@ export function RackSlotActionsDialog({
             </div>
           )}
 
-          {action === "retirar" ? (
-            <div className="space-y-3">
-              <div className="space-y-1.5">
-                <Label htmlFor="rack-outbound-kind">Destino de la salida</Label>
-                <select
-                  id="rack-outbound-kind"
-                  className="h-9 w-full rounded-lg border border-input bg-white px-3 text-sm"
-                  value={outboundKind}
-                  onChange={(event) =>
-                    setOutboundKind(event.target.value as OutboundKind)
-                  }
-                >
-                  <option value="ferreteria">Stock de la ferretería</option>
-                  <option value="cliente">Cliente</option>
-                  <option value="sucursal">Envío a otra sucursal</option>
-                  <option value="consumo_interno">Consumo interno</option>
-                </select>
-              </div>
-              {outboundKind === "cliente" ? (
-                <div className="space-y-1.5">
-                  <Label htmlFor="rack-cliente-nombre">Nombre del cliente</Label>
-                  <Input
-                    id="rack-cliente-nombre"
-                    value={clienteNombre}
-                    onChange={(event) => setClienteNombre(event.target.value)}
-                  />
-                </div>
-              ) : null}
-            </div>
-          ) : (
+          {action === "retirar" ? null : (
             <div className="space-y-3">
               <label className="flex items-start gap-2 text-sm text-[#0b1d22]">
                 <input
@@ -476,61 +544,71 @@ export function RackSlotActionsDialog({
         </DialogContent>
       </Dialog>
 
-      <MovementConfirmDialog
-        open={confirmOpen}
-        title={action === "retirar" ? "Confirmar retiro" : "Confirmar movimiento"}
-        pending={pending}
-        onOpenChange={setConfirmOpen}
-        onConfirm={() => void submit()}
-        lines={
-          action === "mover" && moveAll
-            ? [
-                { label: "Acción", value: "Mover todo" },
-                { label: "Desde", value: rackName },
-                { label: "Hacia", value: destinationLabel || "Sin destino" },
-                {
-                  label: "Contenido",
-                  value: rackContents
-                    .map((item) => `${item.label} · ${item.stock}`)
-                    .join(" · "),
-                },
-              ]
-            : [
-                {
-                  label: "Producto",
-                  value: productChoiceLabel(product),
-                },
-                {
-                  label: "Cantidad",
-                  value: formatStock(
-                    product,
-                    enteredQuantityToStock(product, Number(quantity) || 0),
-                  ),
-                },
-                { label: "Desde", value: locationLabel },
-                ...(action === "retirar"
-                  ? [
-                      {
-                        label: "Destino",
-                        value:
-                          outboundKind === "cliente"
-                            ? `Cliente: ${clienteNombre.trim()}`
-                            : outboundKind === "ferreteria"
-                              ? "Stock de la ferretería"
-                              : outboundKind === "sucursal"
-                                ? "Envío a otra sucursal"
-                                : "Consumo interno",
-                      },
-                    ]
-                  : [
-                      {
-                        label: "Hacia",
-                        value: destinationLabel || "Sin destino",
-                      },
-                    ]),
-              ]
-        }
-      />
+      {action === "retirar" ? (
+        <WithdrawConfirmDialog
+          open={confirmOpen}
+          pending={pending}
+          lines={cart}
+          catalog={products}
+          destination={destination}
+          error={confirmError}
+          onDestinationChange={setDestination}
+          onAddLine={(line) =>
+            setCart((current) =>
+              current.some((item) => item.product.id === line.product.id)
+                ? current
+                : [...current, line],
+            )
+          }
+          onRemoveLine={(productId) =>
+            setCart((current) =>
+              current.filter((item) => item.product.id !== productId),
+            )
+          }
+          onConfirm={() => void submit()}
+          onOpenChange={setConfirmOpen}
+        />
+      ) : (
+        <MovementConfirmDialog
+          open={confirmOpen}
+          title="Confirmar movimiento"
+          pending={pending}
+          onOpenChange={setConfirmOpen}
+          onConfirm={() => void submit()}
+          lines={
+            moveAll
+              ? [
+                  { label: "Acción", value: "Mover todo" },
+                  { label: "Desde", value: rackName },
+                  { label: "Hacia", value: destinationLabel || "Sin destino" },
+                  {
+                    label: "Contenido",
+                    value: rackContents
+                      .map((item) => `${item.label} · ${item.stock}`)
+                      .join(" · "),
+                  },
+                ]
+              : [
+                  {
+                    label: "Producto",
+                    value: productChoiceLabel(product),
+                  },
+                  {
+                    label: "Cantidad",
+                    value: formatStock(
+                      product,
+                      enteredQuantityToStock(product, Number(quantity) || 0),
+                    ),
+                  },
+                  { label: "Desde", value: locationLabel },
+                  {
+                    label: "Hacia",
+                    value: destinationLabel || "Sin destino",
+                  },
+                ]
+          }
+        />
+      )}
     </>
   );
 }

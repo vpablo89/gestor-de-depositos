@@ -16,13 +16,17 @@ import {
   INTAKE_BOX_UNITS,
   INTAKE_PRESENTATIONS,
   TAMBOR_LITERS,
+  catalogProductKey,
   formatIntakeTotal,
   formatStock,
+  groupCatalogProducts,
   intakeStockQuantity,
+  isProductSketch,
   packingFromProduct,
   presentationDetails,
   productChoiceLabel,
 } from "@/lib/presentation";
+import { PackingOptionPicker } from "@/components/packing-option-picker";
 import {
   matchesProductSearch,
   PRODUCT_SEARCH_PLACEHOLDER,
@@ -305,12 +309,21 @@ function ProductPicker({
   onCreate: (query: string) => void;
 }) {
   const [query, setQuery] = useState(selected?.description_es ?? "");
-  const matches = useMemo(() => {
+  const groupedMatches = useMemo(() => {
     if (selected || !productSearchReady(query)) return [];
-    return products
-      .filter((product) => matchesProductSearch(product, query))
-      .slice(0, 8);
+    return groupCatalogProducts(
+      products.filter((product) => matchesProductSearch(product, query)),
+    ).slice(0, 8);
   }, [products, query, selected]);
+  const packingVariants = useMemo(() => {
+    if (!selected) return [];
+    const key = catalogProductKey(selected);
+    return (
+      groupCatalogProducts(
+        products.filter((product) => catalogProductKey(product) === key),
+      )[0] ?? [selected]
+    );
+  }, [products, selected]);
 
   return (
     <div className="space-y-2">
@@ -330,30 +343,45 @@ function ProductPicker({
           {productChoiceLabel(selected)}
         </p>
       ) : null}
-      {matches.length > 0 ? (
+      {selected ? (
+        <PackingOptionPicker
+          name="rack-intake-packing"
+          variants={packingVariants}
+          selectedId={selected.id}
+          onSelect={onSelect}
+        />
+      ) : null}
+      {groupedMatches.length > 0 ? (
         <ul className="overflow-hidden rounded-2xl border border-[#d7e4e7]">
-          {matches.map((product) => (
-            <li key={product.id}>
-              <button
-                type="button"
-                className="w-full px-3 py-2 text-left text-sm hover:bg-[#f3f8f9]"
-                onClick={() => {
-                  onSelect(product);
-                  setQuery(product.description_es);
-                }}
-              >
-                <span className="block font-medium text-[#0b1d22]">
-                  {product.description_es}
-                </span>
-                <span className="text-xs text-[#5d7479]">
-                  {productChoiceLabel(product)} · {formatStock(product)}
-                </span>
-              </button>
-            </li>
-          ))}
+          {groupedMatches.map((group) => {
+            const product = group[0];
+            if (!product) return null;
+            return (
+              <li key={group.map((entry) => entry.id).join("-")}>
+                <button
+                  type="button"
+                  className="w-full px-3 py-2 text-left text-sm hover:bg-[#f3f8f9]"
+                  onClick={() => {
+                    onSelect(product);
+                    setQuery(product.description_es);
+                  }}
+                >
+                  <span className="block font-medium text-[#0b1d22]">
+                    {product.description_es}
+                  </span>
+                  <span className="text-xs text-[#5d7479]">
+                    {product.numeric_code || product.code}
+                    {group.length > 1
+                      ? ` · ${group.length} opciones de caja`
+                      : ` · ${productChoiceLabel(product)} · ${formatStock(product)}`}
+                  </span>
+                </button>
+              </li>
+            );
+          })}
         </ul>
       ) : null}
-      {!selected && productSearchReady(query) && matches.length === 0 ? (
+      {!selected && productSearchReady(query) && groupedMatches.length === 0 ? (
         <Button type="button" variant="outline" onClick={() => onCreate(query)}>
           Agregar producto
         </Button>
@@ -512,6 +540,12 @@ export function RackIntakeDialog({
       kind === "devolucion" ? related?.product ?? null : product;
     if (!selectedProduct) {
       setError("Elegí un producto");
+      return;
+    }
+    if (isProductSketch(selectedProduct)) {
+      setError(
+        "Completá el envase y la presentación del producto antes de cargar unidades.",
+      );
       return;
     }
     let packedItems;
@@ -757,7 +791,22 @@ export function RackIntakeDialog({
                 </div>
               ) : null}
 
-              {(kind === "devolucion" ? related : product) ? (
+              {(kind === "devolucion" ? related?.product : product) &&
+              isProductSketch(
+                (kind === "devolucion" ? related?.product : product) as Product,
+              ) ? (
+                <p className="rounded-2xl bg-[#fff7f2] p-3 text-sm text-[#c45c26]">
+                  Este producto todavía es un boceto. Completá el envase y la
+                  presentación en Productos antes de cargar unidades.
+                </p>
+              ) : null}
+
+              {(kind === "devolucion" ? related : product) &&
+              !isProductSketch(
+                (kind === "devolucion"
+                  ? related?.product
+                  : product) as Product,
+              ) ? (
                 <div className="space-y-3">
                   {kind !== "devolucion" && kind !== "interno" ? (
                     <p className="text-sm text-[#5d7479]">
@@ -828,7 +877,6 @@ export function RackIntakeDialog({
       <NewProductDialog
         open={createOpen}
         initialName={createName}
-        categories={catalog.map((item) => item.category.trim()).filter(Boolean)}
         onOpenChange={setCreateOpen}
         onCreated={(created) => {
           setCatalog((current) => [created, ...current]);

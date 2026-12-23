@@ -5,12 +5,16 @@ import type { Product, WarehousePosition } from "@/lib/types";
 import type { SessionUser } from "@/lib/auth";
 import {
   enteredQuantityToStock,
+  catalogProductKey,
   formatPresentation,
   formatStock,
+  groupCatalogProducts,
+  isProductSketch,
   kgPerBox,
   productChoiceLabel,
   quantityFieldLabel,
 } from "@/lib/presentation";
+import { PackingOptionPicker } from "@/components/packing-option-picker";
 import { canWrite, ROLE_LABELS } from "@/lib/roles";
 import { MovementConfirmDialog } from "@/components/movement-confirm-dialog";
 import { NewProductDialog } from "@/components/new-product-dialog";
@@ -65,18 +69,24 @@ export function RegisterOperationForm({
       ...products,
     ];
   }, [createdProducts, products]);
-  const categories = useMemo(
-    () => catalog.map((item) => item.category.trim()).filter(Boolean),
-    [catalog],
-  );
-
   const matches = useMemo(() => {
     if (!productSearchReady(query)) return [];
-    return catalog
-      .filter((product) => matchesProductSearch(product, query))
-      .slice(0, 8);
+    return catalog.filter((product) => matchesProductSearch(product, query));
   }, [catalog, query]);
+  const groupedMatches = useMemo(
+    () => groupCatalogProducts(matches).slice(0, 8),
+    [matches],
+  );
   const product = catalog.find((item) => item.id === productId) ?? null;
+  const packingVariants = useMemo(() => {
+    if (!product) return [];
+    const key = catalogProductKey(product);
+    return (
+      groupCatalogProducts(
+        catalog.filter((item) => catalogProductKey(item) === key),
+      )[0] ?? [product]
+    );
+  }, [catalog, product]);
   const occupied = positions.filter((position) => position.quantity > 0);
 
   useEffect(() => {
@@ -119,6 +129,12 @@ export function RegisterOperationForm({
   function requestSubmit() {
     if (!product) {
       setError("Elegí un producto");
+      return;
+    }
+    if (isProductSketch(product)) {
+      setError(
+        "Completá el envase y la presentación del producto antes de cargar unidades.",
+      );
       return;
     }
     const entered = Number(quantity);
@@ -274,7 +290,7 @@ export function RegisterOperationForm({
         {productId === "" && !productSearchReady(query) ? (
           <p className="mt-1 text-sm text-[#5d7479]">{PRODUCT_SEARCH_HINT}</p>
         ) : null}
-        {productId === "" && productSearchReady(query) && matches.length === 0 ? (
+        {productId === "" && productSearchReady(query) && groupedMatches.length === 0 ? (
           <p className="mt-1 text-sm text-[#5d7479]">
             No hay coincidencias para “{query.trim()}”.
           </p>
@@ -283,6 +299,16 @@ export function RegisterOperationForm({
           <p className="mt-1 text-sm text-[#5d7479]">
             {formatPresentation(product)}
           </p>
+        ) : null}
+        {product ? (
+          <div className="mt-2">
+            <PackingOptionPicker
+              name="register-packing"
+              variants={packingVariants}
+              selectedId={product.id}
+              onSelect={chooseProduct}
+            />
+          </div>
         ) : null}
         {kind === "ingreso" && productId === "" ? (
           <Button
@@ -295,23 +321,33 @@ export function RegisterOperationForm({
             Agregar producto
           </Button>
         ) : null}
-        {productId === "" && matches.length > 0 ? (
+        {productId === "" && groupedMatches.length > 0 ? (
           <ul className="absolute z-10 mt-1 max-h-60 w-full overflow-auto rounded-2xl border border-[#d7e4e7] bg-white shadow-lg">
-            {matches.map((item) => (
-              <li key={item.id}>
-                <button
-                  type="button"
-                  className="block w-full px-3 py-2 text-left text-sm hover:bg-[#eef6f7]"
-                  onClick={() => chooseProduct(item)}
-                >
-                  {item.description_es}
-                  <span className="mt-0.5 block text-xs text-[#5d7479]">
-                    {item.numeric_code} · stock {item.stock}
-                    {formatPresentation(item) ? ` · ${formatPresentation(item)}` : ""}
-                  </span>
-                </button>
-              </li>
-            ))}
+            {groupedMatches.map((group) => {
+              const item = group[0];
+              if (!item) return null;
+              return (
+                <li key={group.map((entry) => entry.id).join("-")}>
+                  <button
+                    type="button"
+                    className="block w-full px-3 py-2 text-left text-sm hover:bg-[#eef6f7]"
+                    onClick={() => chooseProduct(item)}
+                  >
+                    {item.description_es}
+                    <span className="mt-0.5 block text-xs text-[#5d7479]">
+                      {item.numeric_code}
+                      {group.length > 1
+                        ? ` · ${group.length} opciones de caja`
+                        : ` · stock ${item.stock}${
+                            formatPresentation(item)
+                              ? ` · ${formatPresentation(item)}`
+                              : ""
+                          }`}
+                    </span>
+                  </button>
+                </li>
+              );
+            })}
           </ul>
         ) : null}
       </div>
@@ -427,7 +463,6 @@ export function RegisterOperationForm({
       <NewProductDialog
         open={createOpen}
         initialName={productSearchReady(query) ? query.trim() : ""}
-        categories={categories}
         onOpenChange={setCreateOpen}
         onCreated={(created) => {
           setCreatedProducts((current) => [created, ...current]);

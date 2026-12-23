@@ -202,6 +202,16 @@ function contentLabel(
   return `${formatted} ${amount === 1 ? "unidad" : "unidades"}`;
 }
 
+export function isProductSketch(
+  product: Pick<Product, "presentation" | "content_unit" | "content_amount">,
+): boolean {
+  return (
+    product.presentation == null ||
+    product.content_unit == null ||
+    product.content_amount == null
+  );
+}
+
 export function packingFromProduct(
   product: Pick<Product, "presentation" | "content_unit" | "content_amount">,
 ): {
@@ -356,6 +366,28 @@ export function catalogProductKey(
   ].join("|");
 }
 
+export function groupCatalogProducts(products: Product[]): Product[][] {
+  const groups: Product[][] = [];
+  const index = new Map<string, number>();
+  for (const product of products) {
+    const key = catalogProductKey(product);
+    const existing = index.get(key);
+    if (existing == null) {
+      index.set(key, groups.length);
+      groups.push([product]);
+    } else {
+      groups[existing]?.push(product);
+    }
+  }
+  return groups.map((group) =>
+    [...group].sort((left, right) => {
+      const leftAmount = left.content_amount ?? -1;
+      const rightAmount = right.content_amount ?? -1;
+      return rightAmount - leftAmount || left.id.localeCompare(right.id);
+    }),
+  );
+}
+
 export function groupSameProductItems<
   T extends { product: Product; quantity: number },
 >(items: T[]): T[][] {
@@ -447,6 +479,41 @@ export function formatStock(
   return [description.packages, description.perPackage, description.total]
     .filter(Boolean)
     .join(" · ");
+}
+
+export function packageQuantityLabel(
+  product: Pick<
+    Product,
+    "presentation" | "content_unit" | "content_amount" | "stock"
+  >,
+  quantity: number,
+): string {
+  const description = describeStock(product, quantity);
+  return description.packages ?? description.total;
+}
+
+export function withdrawnQuantityLabel(
+  product: Pick<
+    Product,
+    "presentation" | "content_unit" | "content_amount" | "stock"
+  >,
+  quantity: number,
+): string {
+  const description = describeStock(product, quantity);
+  if (product.presentation === "caja" && product.content_unit) {
+    return description.total.replace(/ en total$/, "");
+  }
+  if (description.packages) {
+    if (product.content_unit && description.total !== description.packages) {
+      return description.total.replace(/ en total$/, "");
+    }
+    return description.packages;
+  }
+  if (product.content_unit === "kg") return `${description.total} kg`;
+  if (product.content_unit === "litros") {
+    return `${description.total} ${quantity === 1 ? "litro" : "litros"}`;
+  }
+  return `${description.total} ${quantity === 1 ? "unidad" : "unidades"}`;
 }
 
 export function productChoiceLabel(

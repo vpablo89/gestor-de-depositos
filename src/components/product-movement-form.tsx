@@ -4,7 +4,12 @@ import { useEffect, useMemo, useState, useTransition } from "react";
 import { createPortal } from "react-dom";
 import type { Product, WarehousePosition } from "@/lib/types";
 import type { SessionUser } from "@/lib/auth";
-import { productChoiceLabel } from "@/lib/presentation";
+import {
+  catalogProductKey,
+  groupCatalogProducts,
+  productChoiceLabel,
+} from "@/lib/presentation";
+import { PackingOptionPicker } from "@/components/packing-option-picker";
 import { canWrite, ROLE_LABELS } from "@/lib/roles";
 import {
   MovementConfirmDialog,
@@ -114,10 +119,18 @@ export function ProductMovementForm({
     : positiveInt(totalInput);
   const productMatches = useMemo(() => {
     if (!productSearchReady(productQuery)) return [];
-    return products
-      .filter((item) => matchesProduct(item, productQuery))
-      .slice(0, 8);
+    return groupCatalogProducts(
+      products.filter((item) => matchesProduct(item, productQuery)),
+    ).slice(0, 8);
   }, [productQuery, products]);
+  const packingVariants = useMemo(() => {
+    const key = catalogProductKey(product);
+    return (
+      groupCatalogProducts(
+        products.filter((item) => catalogProductKey(item) === key),
+      )[0] ?? [product]
+    );
+  }, [product, products]);
 
   useEffect(() => {
     if (!toast) return;
@@ -452,30 +465,40 @@ export function ProductMovementForm({
             </p>
           ) : (
             <ul className="overflow-hidden rounded-xl border border-[#d7e4e7]">
-              {productMatches.map((item) => (
-                <li key={item.id}>
-                  <button
-                    type="button"
-                    className="flex w-full items-center justify-between gap-3 px-3 py-2 text-left text-sm hover:bg-[#f7fbfc]"
-                    onClick={() => {
-                      onProductChange(item);
-                      setProductQuery("");
-                    }}
-                  >
-                    <span className="min-w-0">
-                      <span className="block font-medium text-[#0b1d22]">
-                        {item.description_es}
+              {productMatches.map((group) => {
+                const item = group[0];
+                if (!item) return null;
+                const stock = group.reduce(
+                  (sum, entry) => sum + Math.max(0, entry.stock),
+                  0,
+                );
+                return (
+                  <li key={group.map((entry) => entry.id).join("-")}>
+                    <button
+                      type="button"
+                      className="flex w-full items-center justify-between gap-3 px-3 py-2 text-left text-sm hover:bg-[#f7fbfc]"
+                      onClick={() => {
+                        onProductChange(item);
+                        setProductQuery("");
+                      }}
+                    >
+                      <span className="min-w-0">
+                        <span className="block font-medium text-[#0b1d22]">
+                          {item.description_es}
+                        </span>
+                        <span className="block text-xs text-[#5d7479]">
+                          {group.length > 1
+                            ? `${item.numeric_code || item.code} · ${group.length} opciones de caja`
+                            : productChoiceLabel(item)}
+                        </span>
                       </span>
-                      <span className="block text-xs text-[#5d7479]">
-                        {productChoiceLabel(item)}
+                      <span className="shrink-0 text-xs text-[#1f6f78]">
+                        Stock {stock}
                       </span>
-                    </span>
-                    <span className="shrink-0 text-xs text-[#1f6f78]">
-                      Stock {item.stock}
-                    </span>
-                  </button>
-                </li>
-              ))}
+                    </button>
+                  </li>
+                );
+              })}
             </ul>
           )
         ) : null}
@@ -485,6 +508,12 @@ export function ProductMovementForm({
             {productChoiceLabel(product)}
           </span>
         </p>
+        <PackingOptionPicker
+          name="movement-packing"
+          variants={packingVariants}
+          selectedId={product.id}
+          onSelect={onProductChange}
+        />
       </div>
 
       <div className="grid gap-4 sm:grid-cols-2">

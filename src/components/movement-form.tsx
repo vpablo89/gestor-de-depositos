@@ -1,11 +1,13 @@
 "use client";
 
-import { useState, useTransition } from "react";
+import { useMemo, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import type { Product } from "@/lib/types";
 import {
+  catalogProductKey,
   enteredQuantityToStock,
   formatStock,
+  groupCatalogProducts,
   kgPerBox,
   productChoiceLabel,
 } from "@/lib/presentation";
@@ -14,6 +16,7 @@ import {
   MovementConfirmDialog,
   type MovementDetailLine,
 } from "@/components/movement-confirm-dialog";
+import { PackingOptionPicker } from "@/components/packing-option-picker";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -40,6 +43,17 @@ export function MovementForm({
   const [error, setError] = useState<string | null>(null);
   const [ok, setOk] = useState<string | null>(null);
   const [draft, setDraft] = useState<MovementDraft | null>(null);
+  const [productId, setProductId] = useState(products[0]?.id ?? "");
+  const product = products.find((item) => item.id === productId) ?? null;
+  const packingVariants = useMemo(() => {
+    if (!product) return [];
+    const key = catalogProductKey(product);
+    return (
+      groupCatalogProducts(
+        products.filter((item) => catalogProductKey(item) === key),
+      )[0] ?? [product]
+    );
+  }, [product, products]);
 
   if (user.readOnly) {
     return (
@@ -162,14 +176,25 @@ export function MovementForm({
             name="product_id"
             required
             className="h-9 w-full rounded-lg border border-input bg-transparent px-3 text-sm"
-            defaultValue={products[0]?.id}
+            value={productId}
+            onChange={(event) => setProductId(event.target.value)}
           >
             {products.map((p) => (
               <option key={p.id} value={p.id}>
-                {p.code} · {p.description_es}
+                {productChoiceLabel(p)}
               </option>
             ))}
           </select>
+          {product ? (
+            <div className="pt-2">
+              <PackingOptionPicker
+                name="movement-form-packing"
+                variants={packingVariants}
+                selectedId={product.id}
+                onSelect={(next) => setProductId(next.id)}
+              />
+            </div>
+          ) : null}
         </div>
         <div className="space-y-1.5">
           <Label htmlFor="quantity">Cantidad</Label>

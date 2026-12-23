@@ -1,3 +1,4 @@
+import { ensureCatalogSketches } from "@/lib/catalog-sketches";
 import { sql } from "@/lib/db";
 import { ensureNumericCodes } from "@/lib/product-codes";
 
@@ -71,6 +72,7 @@ export async function ensureSeeded(): Promise<void> {
   if (meta[0]?.value === "1") {
     await ensureNumericCodes();
     await removeOffCatalogSampleProducts();
+    await ensureCatalogSketches();
     return;
   }
 
@@ -183,4 +185,5 @@ export async function ensureSeeded(): Promise<void> {
   );
   await ensureNumericCodes();
   await removeOffCatalogSampleProducts();
+  await ensureCatalogSketches();
 }

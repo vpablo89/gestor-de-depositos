@@ -5,6 +5,26 @@ export type CategoryNode = {
   children: CategoryNode[];
 };
 
+export const PRODUCT_CATEGORIES = [
+  "Tornillería",
+  "Emulsiones o membranas líquidas / en pasta / fibrada",
+  "Ligantes",
+  "Hidrófugos",
+  "Pinturas",
+  "Electrodos",
+  "Diluyentes",
+  "Productos SIKA",
+] as const;
+
+export type ProductCategory = (typeof PRODUCT_CATEGORIES)[number];
+
+export function isProductCategory(value: unknown): value is ProductCategory {
+  return (
+    typeof value === "string" &&
+    PRODUCT_CATEGORIES.some((category) => category === value)
+  );
+}
+
 export function categorySegments(category: string): string[] {
   return category
     .split("/")

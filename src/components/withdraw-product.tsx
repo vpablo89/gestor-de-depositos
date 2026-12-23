@@ -4,41 +4,58 @@ import { useEffect, useMemo, useState } from "react";
 import type { Product, WarehousePosition } from "@/lib/types";
 import type { SessionUser } from "@/lib/auth";
 import {
+  describeGroupedStock,
   enteredQuantityToStock,
   formatStock,
   kgPerBox,
-  productChoiceLabel,
   quantityFieldLabel,
 } from "@/lib/presentation";
+import {
+  occupiedPositions,
+  pickupFromPositions,
+  placeName,
+  prioritiesAreComplete,
+} from "@/lib/pickup";
+import {
+  validateWithdrawDestination,
+  withdrawSuccessMeta,
+  withdrawSuccessSummary,
+  type RegisteredWithdrawMovement,
+} from "@/lib/outbound";
 import { canWrite, ROLE_LABELS } from "@/lib/roles";
-import { MovementConfirmDialog } from "@/components/movement-confirm-dialog";
+import { PackingOptionPicker } from "@/components/packing-option-picker";
+import { WithdrawConfirmDialog } from "@/components/withdraw-confirm-dialog";
+import type { WithdrawCartLine } from "@/components/withdraw-add-product";
+import type { WithdrawDestinationState } from "@/components/withdraw-destination-fields";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 
-function placeName(position: WarehousePosition) {
-  return `${position.group} · ${position.label}`;
-}
-
-function prioritiesAreComplete(positions: WarehousePosition[]) {
-  if (positions.length < 2) return true;
-  const numbers = positions.map((position) => position.pickupPriority);
-  if (numbers.some((value) => value == null)) return false;
-  const unique = [...new Set(numbers)].sort((a, b) => Number(a) - Number(b));
-  return unique.join(",") === positions.map((_, index) => index + 1).join(",");
-}
+const EMPTY_DESTINATION: WithdrawDestinationState = {
+  kind: "",
+  clienteNombre: "",
+  comentario: "",
+};
 
 export function WithdrawProduct({
   product,
+  variants = [product],
+  catalog,
   user,
   onBack,
+  onSelectVariant,
   onStockUpdated,
+  onCompleted,
 }: {
   product: Product;
+  variants?: Product[];
+  catalog: Product[];
   user: SessionUser;
   onBack: () => void;
-  onStockUpdated: (stock: number) => void;
+  onSelectVariant?: (product: Product) => void;
+  onStockUpdated: (productId: string, stock: number) => void;
+  onCompleted: (summary: string) => void;
 }) {
   const [positions, setPositions] = useState<WarehousePosition[]>([]);
   const [loading, setLoading] = useState(true);
@@ -48,6 +65,10 @@ export function WithdrawProduct({
   const [pending, setPending] = useState(false);
   const [done, setDone] = useState<string | null>(null);
   const [confirmOpen, setConfirmOpen] = useState(false);
+  const [confirmError, setConfirmError] = useState<string | null>(null);
+  const [cart, setCart] = useState<WithdrawCartLine[]>([]);
+  const [destination, setDestination] =
+    useState<WithdrawDestinationState>(EMPTY_DESTINATION);
 
   async function loadPositions() {
     setLoading(true);
@@ -102,22 +123,21 @@ export function WithdrawProduct({
     };
   }, [product.id]);
 
-  const occupied = useMemo(
-    () =>
-      positions
-        .filter((position) => position.quantity > 0)
-        .sort((a, b) => {
-          const left = a.pickupPriority ?? 999;
-          const right = b.pickupPriority ?? 999;
-          return left - right || placeName(a).localeCompare(placeName(b));
-        }),
-    [positions],
+  const packingVariants = variants.length > 0 ? variants : [product];
+  const groupedStock = describeGroupedStock(
+    packingVariants.map((item) => ({
+      product: item,
+      quantity: Math.max(0, item.stock),
+    })),
   );
+  const groupedTotal = packingVariants.reduce(
+    (sum, item) => sum + Math.max(0, item.stock),
+    0,
+  );
+
+  const occupied = useMemo(() => occupiedPositions(positions), [positions]);
   const ready = prioritiesAreComplete(occupied);
-  const pickupFrom =
-    occupied.length === 1
-      ? occupied[0]
-      : occupied.find((position) => position.pickupPriority === 1) ?? null;
+  const pickupFrom = pickupFromPositions(positions);
 
   async function savePriorities() {
     setError(null);
@@ -170,43 +190,80 @@ export function WithdrawProduct({
     }
     setError(null);
     setDone(null);
+    setConfirmError(null);
+    setDestination(EMPTY_DESTINATION);
+    setCart([
+      {
+        product,
+        locationId: pickupFrom.id,
+        locationLabel: placeName(pickupFrom),
+        locationQuantity: pickupFrom.quantity,
+        enteredQuantity: Number(quantity),
+        stockQuantity: amount,
+      },
+    ]);
     setConfirmOpen(true);
   }
 
   async function withdraw() {
-    if (!pickupFrom) return;
-    const amount = stockQuantityFromInput();
-    if (amount == null) return;
-    if (amount > pickupFrom.quantity) return;
+    if (cart.length === 0) return;
+    const destinationError = destination.kind
+      ? validateWithdrawDestination({
+          outbound_kind: destination.kind,
+          cliente_nombre: destination.clienteNombre,
+          movimiento_comentario: destination.comentario,
+        })
+      : "Seleccioná el destino de la mercadería retirada";
+    if (destinationError) {
+      setConfirmError(destinationError);
+      return;
+    }
     setPending(true);
     setError(null);
     setDone(null);
+    setConfirmError(null);
     const response = await fetch("/api/movements", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
         movement_type: "salida",
-        product_id: product.id,
-        quantity: amount,
-        location_id: pickupFrom.id,
-        outbound_kind: "consumo_interno",
-        movimiento_comentario: "Retiro de depósito",
+        outbound_kind: destination.kind,
+        cliente_nombre: destination.clienteNombre,
+        movimiento_comentario:
+          destination.kind === "otro" ? destination.comentario.trim() : "",
+        items: cart.map((line) => ({
+          product_id: line.product.id,
+          quantity: line.stockQuantity,
+          location_id: line.locationId,
+          location_label: line.locationLabel,
+        })),
       }),
     });
-    const body = (await response.json()) as { error?: string };
+    const body = (await response.json()) as {
+      error?: string;
+      movements?: RegisteredWithdrawMovement[];
+    };
     setPending(false);
     if (!response.ok) {
-      setConfirmOpen(false);
-      setError(body.error ?? "No se pudo registrar el retiro");
+      setConfirmError(body.error ?? "No se pudo registrar el retiro");
       return;
     }
     setConfirmOpen(false);
-    onStockUpdated(product.stock - amount);
-    setDone(
-      `Retiro registrado desde ${placeName(pickupFrom)}. Quedan ${formatStock(product, pickupFrom.quantity - amount)} en ese lugar.`,
+    for (const line of cart) {
+      onStockUpdated(line.product.id, line.product.stock - line.stockQuantity);
+    }
+    const summary = withdrawSuccessSummary(
+      cart,
+      destination,
+      withdrawSuccessMeta(body.movements, user.name),
     );
     setQuantity("1");
-    await loadPositions();
+    setCart([]);
+    setDestination(EMPTY_DESTINATION);
+    setError(null);
+    setConfirmError(null);
+    setDone(null);
+    onCompleted(summary);
   }
 
   return (
@@ -237,14 +294,31 @@ export function WithdrawProduct({
             </p>
             <p
               className={`font-heading text-3xl ${
-                product.stock > 0 ? "text-[#1b7f3a]" : "text-[#c62828]"
+                groupedTotal > 0 ? "text-[#1b7f3a]" : "text-[#c62828]"
               }`}
             >
-              {formatStock(product, Math.max(0, product.stock))}
+              {packingVariants.length > 1
+                ? groupedStock.total
+                : formatStock(product, Math.max(0, product.stock))}
             </p>
+            {packingVariants.length > 1 && groupedStock.packages ? (
+              <p className="text-sm text-[#1f6f78]">{groupedStock.packages}</p>
+            ) : null}
           </div>
         </div>
       </article>
+
+      <PackingOptionPicker
+        name="withdraw-packing"
+        variants={packingVariants}
+        selectedId={product.id}
+        onSelect={(next) => {
+          setQuantity("1");
+          setError(null);
+          setDone(null);
+          onSelectVariant?.(next);
+        }}
+      />
 
       {loading ? (
         <p className="text-sm text-[#5d7479]">Buscando lugares del depósito…</p>
@@ -329,6 +403,15 @@ export function WithdrawProduct({
                     <p className="mt-1 text-xs text-[#5d7479]">
                       Cada caja trae {kgPerBox(product)} kg
                     </p>
+                  ) : product.content_amount != null ? (
+                    <p className="mt-1 text-xs text-[#5d7479]">
+                      Cada caja trae {product.content_amount}{" "}
+                      {product.content_unit === "unidades"
+                        ? "unidades"
+                        : product.content_unit === "litros"
+                          ? "litros"
+                          : ""}
+                    </p>
                   ) : null}
                 </div>
                 <Button type="button" disabled={pending} onClick={requestWithdraw}>
@@ -352,40 +435,29 @@ export function WithdrawProduct({
       )}
       {error ? <p className="text-sm text-[#c45c26]">{error}</p> : null}
       {done ? <p className="text-sm text-[#1f6f78]">{done}</p> : null}
-      {pickupFrom ? (
-        <MovementConfirmDialog
-          open={confirmOpen}
-          title="Confirmar retiro"
-          pending={pending}
-          onOpenChange={setConfirmOpen}
-          onConfirm={withdraw}
-          lines={[
-            {
-              label: "Producto",
-              value: productChoiceLabel(product),
-            },
-            {
-              label: "Cantidad",
-              value: formatStock(
-                product,
-                enteredQuantityToStock(product, Number(quantity) || 0),
-              ),
-            },
-            { label: "Desde", value: placeName(pickupFrom) },
-            {
-              label: "Quedan en el lugar",
-              value: formatStock(
-                product,
-                Math.max(
-                  0,
-                  pickupFrom.quantity -
-                    enteredQuantityToStock(product, Number(quantity) || 0),
-                ),
-              ),
-            },
-          ]}
-        />
-      ) : null}
+      <WithdrawConfirmDialog
+        open={confirmOpen}
+        pending={pending}
+        lines={cart}
+        catalog={catalog}
+        destination={destination}
+        error={confirmError}
+        onDestinationChange={setDestination}
+        onAddLine={(line) =>
+          setCart((current) =>
+            current.some((item) => item.product.id === line.product.id)
+              ? current
+              : [...current, line],
+          )
+        }
+        onRemoveLine={(productId) =>
+          setCart((current) =>
+            current.filter((item) => item.product.id !== productId),
+          )
+        }
+        onConfirm={() => void withdraw()}
+        onOpenChange={setConfirmOpen}
+      />
     </div>
   );
 }

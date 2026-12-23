@@ -19,6 +19,8 @@ import {
   isProductPresentation,
   presentationDetails,
 } from "@/lib/presentation";
+import { isProductCategory } from "@/lib/categories";
+import { ensureCatalogSketches } from "@/lib/catalog-sketches";
 import { ensureSeeded } from "@/lib/seed";
 import type {
   MetricsSummary,
@@ -89,6 +91,7 @@ export function ensureWarehouseSchema(): Promise<void> {
     await sql(
       "create index if not exists idx_products_numeric_code on products (numeric_code)",
     );
+    await ensureMovementNumbers();
     await backfillElectrodeFields();
   })().catch((error: unknown) => {
     warehouseSchemaReady = null;
@@ -96,6 +99,50 @@ export function ensureWarehouseSchema(): Promise<void> {
   });
   return warehouseSchemaReady;
 }
+
+async function ensureMovementNumbers(): Promise<void> {
+  await sql(
+    "alter table movements add column if not exists movement_number integer",
+  );
+  await sql(
+    `with ordered as (
+       select id, row_number() over (order by created_at asc, id asc) as n
+       from movements
+     )
+     update movements as m
+     set movement_number = ordered.n
+     from ordered
+     where m.id = ordered.id
+       and m.movement_number is null`,
+  );
+  await sql("create sequence if not exists movements_movement_number_seq");
+  await sql(
+    `select setval(
+       'movements_movement_number_seq',
+       coalesce((select max(movement_number) from movements), 1),
+       (select max(movement_number) is not null from movements)
+     )`,
+  );
+  await sql(
+    `create unique index if not exists idx_movements_movement_number
+     on movements (movement_number)`,
+  );
+}
+
+async function allocateMovementNumber(): Promise<number> {
+  const [row] = await sql<{ n: number }>(
+    "select nextval('movements_movement_number_seq')::int as n",
+  );
+  if (!row?.n) throw new Error("No se pudo asignar el número de movimiento");
+  return row.n;
+}
+
+export type RegisteredMovement = {
+  id: string;
+  movement_number: number;
+  created_at: string;
+  person_name: string;
+};
 
 async function backfillElectrodeFields(): Promise<void> {
   const rows = await sql<Record<string, unknown>>(
@@ -344,6 +391,7 @@ export async function listProducts(search = ""): Promise<Product[]> {
   await ensureSeeded();
   await ensureNumericCodes();
   await ensureWarehouseSchema();
+  await ensureCatalogSketches();
   const q = search.trim();
   const rows = await sql<Record<string, unknown>>(
     "select * from products order by numeric_code, code",
@@ -714,19 +762,19 @@ export async function createProduct(input: {
   const packingPresentation = electrode.electrode_diameter
     ? "caja"
     : presentation;
-  if (input.quick && !packingPresentation) {
+  if (!packingPresentation) {
     throw new Error("Elegí si viene en caja, bolsa, lata, balde, bidón o tambor");
   }
-  const packing =
-    input.quick || packingPresentation
-      ? presentationDetails(
-          packingPresentation,
-          electrode.electrode_diameter ? "kg" : input.content_unit,
-          input.content_amount,
-        )
-      : null;
+  const packing = presentationDetails(
+    packingPresentation,
+    electrode.electrode_diameter ? "kg" : input.content_unit,
+    input.content_amount,
+  );
   if (!input.quick && !brand) throw new Error("Ingresá la marca");
-  if (!category) throw new Error("Ingresá el rubro");
+  if (!category) throw new Error("Elegí la categoría");
+  if (!isProductCategory(category)) {
+    throw new Error("Elegí una categoría de la lista");
+  }
   if (!Number.isInteger(stock) || stock < 0) {
     throw new Error("El stock no puede ser negativo");
   }
@@ -734,8 +782,8 @@ export async function createProduct(input: {
     code,
     numericCode,
     presentation: packingPresentation,
-    contentUnit: packing?.content_unit ?? null,
-    contentAmount: packing?.content_amount ?? null,
+    contentUnit: packing.content_unit,
+    contentAmount: packing.content_amount,
   });
 
   const id = crypto.randomUUID();
@@ -756,8 +804,8 @@ export async function createProduct(input: {
       brand,
       category,
       packingPresentation,
-      packing?.content_unit ?? null,
-      packing?.content_amount ?? null,
+      packing.content_unit,
+      packing.content_amount,
       electrode.electrode_diameter,
       electrode.electrode_type,
       electrode.electrode_length_cm,
@@ -817,7 +865,10 @@ export async function updateProduct(
     throw new Error("El código numérico tiene que tener 5 dígitos");
   }
   if (!descriptionEs) throw new Error("Ingresá la descripción del producto");
-  if (!category) throw new Error("Ingresá el rubro");
+  if (!category) throw new Error("Elegí la categoría");
+  if (category !== current.category && !isProductCategory(category)) {
+    throw new Error("Elegí una categoría de la lista");
+  }
   const electrode = resolveElectrodeFields(
     {
       category,
@@ -834,8 +885,15 @@ export async function updateProduct(
     : isProductPresentation(input.presentation)
       ? input.presentation
       : current.presentation;
+  if (!presentation) {
+    throw new Error("Elegí el envase del producto");
+  }
   const packing =
-    input.presentation === undefined && !electrode.electrode_diameter
+    input.presentation === undefined &&
+    !electrode.electrode_diameter &&
+    current.presentation &&
+    current.content_unit &&
+    current.content_amount != null
       ? {
           content_unit: current.content_unit,
           content_amount: current.content_amount,
@@ -1040,6 +1098,7 @@ export async function listMovementPage(input: {
 function mapMovementRow(row: Record<string, unknown>): Movement & { product: Product } {
   return {
     id: String(row.id),
+    movement_number: Number(row.movement_number ?? 0),
     movement_type: row.movement_type as Movement["movement_type"],
     product_id: String(row.product_id),
     quantity: Number(row.quantity),
@@ -1513,6 +1572,11 @@ export async function registerInternalMovement(input: {
   await ensureWarehouseSchema();
   const product = await getProduct(input.product_id);
   if (!product) throw new Error("Producto no encontrado");
+  if (!product.presentation) {
+    throw new Error(
+      "Completá el envase y la presentación del producto antes de cargar unidades.",
+    );
+  }
   if (!Number.isInteger(input.quantity) || input.quantity <= 0) {
     throw new Error("La cantidad debe ser positiva");
   }
@@ -1544,13 +1608,15 @@ export async function registerInternalMovement(input: {
   await adjustPositionStock(input.product_id, to, input.quantity);
   const sourceLabel = placeLabel(from);
   const destLabel = placeLabel(to);
+  const movementNumber = await allocateMovementNumber();
   await sql(
     `insert into movements (
-       id, movement_type, product_id, quantity, person_name, person_role,
+       id, movement_number, movement_type, product_id, quantity, person_name, person_role,
        notes, location_label, source_location_label, dest_location_label
-     ) values ($1,'interno',$2,$3,$4,$5,$6,$7,$8,$9)`,
+     ) values ($1,$2,'interno',$3,$4,$5,$6,$7,$8,$9,$10)`,
     [
       crypto.randomUUID(),
+      movementNumber,
       input.product_id,
       input.quantity,
       input.person_name,
@@ -1630,39 +1696,20 @@ export async function updateProductPackaging(input: {
   );
   const current = await getProduct(input.product_id);
   if (!current) throw new Error("Producto no encontrado");
-  if (current.presentation) {
-    if (
-      current.presentation !== presentation ||
-      current.content_unit !== packing.content_unit ||
-      current.content_amount !== packing.content_amount
-    ) {
-      throw new Error(
-        `Este producto se guarda como ${formatPresentation(current)}. Elegí esa presentación.`,
-      );
-    }
-    return;
+  if (!current.presentation) {
+    throw new Error(
+      "Completá el envase y la presentación del producto antes de cargar unidades.",
+    );
   }
-  await assertUniquePresentation({
-    id: current.id,
-    code: current.code,
-    numericCode: current.numeric_code,
-    presentation,
-    contentUnit: packing.content_unit,
-    contentAmount: packing.content_amount,
-  });
-  const updated = await sql<{ id: string }>(
-    `update products
-     set presentation = $2, content_unit = $3, content_amount = $4
-     where id = $1
-     returning id`,
-    [
-      input.product_id,
-      presentation,
-      packing.content_unit,
-      packing.content_amount,
-    ],
-  );
-  if (!updated[0]) throw new Error("Producto no encontrado");
+  if (
+    current.presentation !== presentation ||
+    current.content_unit !== packing.content_unit ||
+    current.content_amount !== packing.content_amount
+  ) {
+    throw new Error(
+      `Este producto se guarda como ${formatPresentation(current)}. Elegí esa presentación.`,
+    );
+  }
 }
 
 export async function resolveProductForPackaging(input: {
@@ -1678,6 +1725,11 @@ export async function resolveProductForPackaging(input: {
   if (!presentation) {
     const current = await getProduct(input.product_id);
     if (!current) throw new Error("Producto no encontrado");
+    if (!current.presentation) {
+      throw new Error(
+        "Completá el envase y la presentación del producto antes de cargar unidades.",
+      );
+    }
     return current;
   }
   const packing = presentationDetails(
@@ -1687,6 +1739,11 @@ export async function resolveProductForPackaging(input: {
   );
   const current = await getProduct(input.product_id);
   if (!current) throw new Error("Producto no encontrado");
+  if (!current.presentation) {
+    throw new Error(
+      "Completá el envase y la presentación del producto antes de cargar unidades.",
+    );
+  }
   if (
     packingMatches(
       current,
@@ -1696,17 +1753,6 @@ export async function resolveProductForPackaging(input: {
     )
   ) {
     return current;
-  }
-  if (!current.presentation) {
-    await updateProductPackaging({
-      product_id: current.id,
-      presentation,
-      content_unit: packing.content_unit,
-      content_amount: packing.content_amount,
-    });
-    const updated = await getProduct(current.id);
-    if (!updated) throw new Error("Producto no encontrado");
-    return updated;
   }
 
   const existing = await findProductByPacking({
@@ -1802,10 +1848,15 @@ export async function registerMovement(input: {
   outbound_kind?: string | null;
   cliente_nombre?: string | null;
   movimiento_comentario?: string | null;
-}): Promise<void> {
+}): Promise<RegisteredMovement> {
   await ensureWarehouseSchema();
   const product = await getProduct(input.product_id);
   if (!product) throw new Error("Producto no encontrado");
+  if (input.movement_type === "entrada" && !product.presentation) {
+    throw new Error(
+      "Completá el envase y la presentación del producto antes de cargar unidades.",
+    );
+  }
   if (!Number.isInteger(input.quantity) || input.quantity <= 0) {
     throw new Error("La cantidad debe ser positiva");
   }
@@ -1864,15 +1915,24 @@ export async function registerMovement(input: {
   if (!updated[0]) {
     throw new Error("El saldo no puede quedar negativo");
   }
-  await sql(
+  const id = crypto.randomUUID();
+  const movementNumber = await allocateMovementNumber();
+  const inserted = await sql<{
+    id: string;
+    movement_number: number;
+    created_at: unknown;
+    person_name: string;
+  }>(
     `insert into movements (
-       id, movement_type, product_id, quantity, person_name, person_role,
+       id, movement_number, movement_type, product_id, quantity, person_name, person_role,
        notes, location_label,
        inbound_kind, proveedor_nombre, remito_fecha, remito_numero, remito_detalle,
        related_movement_id, outbound_kind, cliente_nombre, movimiento_comentario
-     ) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)`,
+     ) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
+     returning id, movement_number, created_at, person_name`,
     [
-      crypto.randomUUID(),
+      id,
+      movementNumber,
       input.movement_type,
       input.product_id,
       input.quantity,
@@ -1891,6 +1951,14 @@ export async function registerMovement(input: {
       input.movimiento_comentario ?? null,
     ],
   );
+  const row = inserted[0];
+  if (!row) throw new Error("No se pudo registrar el movimiento");
+  return {
+    id: String(row.id),
+    movement_number: Number(row.movement_number),
+    created_at: asIso(row.created_at),
+    person_name: String(row.person_name),
+  };
 }
 
 export async function listRoles() {

@@ -105,7 +105,8 @@ export type OutboundKind =
   | "ferreteria"
   | "cliente"
   | "sucursal"
-  | "consumo_interno";
+  | "consumo_interno"
+  | "otro";
 
 export type ProductLocation = {
   id: string;
@@ -125,6 +126,7 @@ export type WarehousePosition = {
 
 export type Movement = {
   id: string;
+  movement_number: number;
   movement_type: MovementType;
   product_id: string;
   quantity: number;

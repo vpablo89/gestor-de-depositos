@@ -26,6 +26,12 @@ export const MANAGE_USERS_ROLES: AppRole[] = [
   "propietario",
 ];
 
+export const VIEW_REPORTS_ROLES: AppRole[] = [
+  "administrador",
+  "propietario",
+  "responsable",
+];
+
 export function canWrite(role: AppRole): boolean {
   return WRITE_ROLES.includes(role);
 }
@@ -36,6 +42,10 @@ export function canManageShelves(role: AppRole): boolean {
 
 export function canManageUsers(role: AppRole): boolean {
   return MANAGE_USERS_ROLES.includes(role);
+}
+
+export function canViewReports(role: AppRole): boolean {
+  return VIEW_REPORTS_ROLES.includes(role);
 }
 
 export function isAppRole(value: string): value is AppRole {

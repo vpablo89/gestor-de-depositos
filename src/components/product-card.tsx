@@ -2,7 +2,11 @@
 
 import type { Product } from "@/lib/types";
 import { formatElectrode } from "@/lib/electrodes";
-import { describeStock, formatPresentation } from "@/lib/presentation";
+import {
+  describeStock,
+  formatPresentation,
+  isProductSketch,
+} from "@/lib/presentation";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { t } from "@/lib/labels";
@@ -30,6 +34,7 @@ export function ProductCard({
       60 * 24 * 60 * 60 * 1000;
   const stock = describeStock(product);
   const packing = formatPresentation(product);
+  const sketch = isProductSketch(product);
 
   return (
     <article className="group overflow-hidden rounded-3xl border border-[#d7e4e7] bg-white shadow-[0_12px_40px_rgba(11,29,34,0.06)] transition duration-300 hover:-translate-y-1 hover:shadow-[0_20px_50px_rgba(11,29,34,0.12)]">
@@ -46,6 +51,9 @@ export function ProductCard({
           </Badge>
           {expiredSoon ? (
             <Badge className="bg-[#c45c26] text-white">Vence pronto</Badge>
+          ) : null}
+          {sketch ? (
+            <Badge className="bg-[#c45c26] text-white">Falta envase</Badge>
           ) : null}
         </div>
       </div>
@@ -89,7 +97,11 @@ export function ProductCard({
         {formatElectrode(product) ? (
           <p className="text-xs text-[#1f6f78]">{formatElectrode(product)}</p>
         ) : null}
-        {packing && !stock.perPackage ? (
+        {sketch ? (
+          <p className="text-xs text-[#c45c26]">
+            Completá el envase y la presentación antes de cargar unidades.
+          </p>
+        ) : packing && !stock.perPackage ? (
           <p className="text-xs text-[#1f6f78]">{packing}</p>
         ) : null}
         <p className="text-xs leading-relaxed text-[#5d7479]">
@@ -105,7 +117,7 @@ export function ProductCard({
             className="w-full"
             onClick={() => onEdit(product)}
           >
-            Editar
+            {sketch ? "Completar envase" : "Editar"}
           </Button>
         ) : null}
       </div>

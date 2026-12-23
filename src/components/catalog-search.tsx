@@ -3,14 +3,18 @@
 import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import type { Product } from "@/lib/types";
+import { isProductSketch } from "@/lib/presentation";
 import { ProductCard } from "@/components/product-card";
 import { ProductEditorDialog } from "@/components/product-editor-dialog";
+import { Button } from "@/components/ui/button";
 import {
   matchesProductSearch,
   PRODUCT_SEARCH_HINT,
   PRODUCT_SEARCH_PLACEHOLDER,
   productSearchReady,
 } from "@/lib/product-search";
+
+type CatalogFilter = "todos" | "bocetos" | "completos";
 
 export function CatalogSearch({
   products,
@@ -27,19 +31,42 @@ export function CatalogSearch({
   const [query, setQuery] = useState(initialQuery);
   const [catalog, setCatalog] = useState(products);
   const [editing, setEditing] = useState<Product | null>(null);
+  const [creating, setCreating] = useState(false);
+  const [filter, setFilter] = useState<CatalogFilter>("todos");
   const searching = productSearchReady(query);
+  const pending = catalog.filter(isProductSketch).length;
 
   useEffect(() => {
     setCatalog(products);
   }, [products]);
 
   const visible = useMemo(() => {
-    if (!searching) return catalog;
-    return catalog.filter((product) => matchesProductSearch(product, query));
-  }, [catalog, query, searching]);
+    const byFilter = catalog.filter((product) => {
+      if (filter === "bocetos") return isProductSketch(product);
+      if (filter === "completos") return !isProductSketch(product);
+      return true;
+    });
+    if (!searching) return byFilter;
+    return byFilter.filter((product) => matchesProductSearch(product, query));
+  }, [catalog, filter, query, searching]);
 
   return (
     <div className="space-y-4">
+      {pending > 0 ? (
+        <div className="rounded-3xl border border-[#f0d2c2] bg-[#fff7f2] p-4 text-sm text-[#0b1d22]">
+          <p className="font-medium">
+            {pending === 1
+              ? "1 producto en boceto"
+              : `${pending} productos en boceto`}
+          </p>
+          <p className="mt-1 text-[#5d7479]">
+            El código, la descripción, la marca y el rubro ya están cargados.
+            Completá el envase y la presentación. Las unidades se agregan
+            después.
+          </p>
+        </div>
+      ) : null}
+
       <div className="space-y-2">
         <div className="flex flex-col gap-3 sm:flex-row">
           <input
@@ -68,11 +95,40 @@ export function CatalogSearch({
             <option value="es">Etiquetas en español</option>
             <option value="en">Labels in English</option>
           </select>
+          {canEdit ? (
+            <Button
+              type="button"
+              className="bg-[#1f6f78] text-white hover:bg-[#18585f]"
+              onClick={() => setCreating(true)}
+            >
+              Nuevo producto
+            </Button>
+          ) : null}
+        </div>
+        <div className="flex flex-wrap gap-2">
+          {(
+            [
+              ["todos", "Todos"],
+              ["bocetos", "Falta envase"],
+              ["completos", "Completos"],
+            ] as const
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setFilter(id)}
+              className={`rounded-full px-3 py-1.5 text-sm ${
+                filter === id
+                  ? "bg-[#0b1d22] text-white"
+                  : "bg-[#eef6f7] text-[#0b1d22]"
+              }`}
+            >
+              {label}
+            </button>
+          ))}
         </div>
         {!searching ? (
-          <p className="text-sm text-[#5d7479]">
-            {PRODUCT_SEARCH_HINT}
-          </p>
+          <p className="text-sm text-[#5d7479]">{PRODUCT_SEARCH_HINT}</p>
         ) : (
           <p className="text-sm text-[#5d7479]">
             {visible.length} resultado{visible.length === 1 ? "" : "s"}
@@ -80,9 +136,11 @@ export function CatalogSearch({
         )}
       </div>
 
-      {searching && visible.length === 0 ? (
+      {visible.length === 0 ? (
         <p className="rounded-3xl border border-[#d7e4e7] bg-white p-6 text-sm text-[#5d7479]">
-          No hay coincidencias para “{query.trim()}”.
+          {searching
+            ? `No hay coincidencias para “${query.trim()}”.`
+            : "No hay productos en este filtro."}
         </p>
       ) : (
         <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
@@ -98,10 +156,13 @@ export function CatalogSearch({
       )}
 
       <ProductEditorDialog
-        open={editing != null}
-        product={editing}
+        open={editing != null || creating}
+        product={creating ? null : editing}
         onOpenChange={(open) => {
-          if (!open) setEditing(null);
+          if (!open) {
+            setEditing(null);
+            setCreating(false);
+          }
         }}
         onSaved={(saved) => {
           setCatalog((current) =>
@@ -110,6 +171,7 @@ export function CatalogSearch({
               : [...current, saved],
           );
           setEditing(null);
+          setCreating(false);
           router.refresh();
         }}
       />

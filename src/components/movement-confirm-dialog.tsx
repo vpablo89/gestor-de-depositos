@@ -1,5 +1,6 @@
 "use client";
 
+import type { ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -19,6 +20,9 @@ export function MovementConfirmDialog({
   title,
   lines,
   pending = false,
+  confirmDisabled = false,
+  className,
+  children,
   onConfirm,
   onOpenChange,
 }: {
@@ -26,6 +30,9 @@ export function MovementConfirmDialog({
   title: string;
   lines: MovementDetailLine[];
   pending?: boolean;
+  confirmDisabled?: boolean;
+  className?: string;
+  children?: ReactNode;
   onConfirm: () => void;
   onOpenChange: (open: boolean) => void;
 }) {
@@ -38,7 +45,7 @@ export function MovementConfirmDialog({
       }}
     >
       <DialogContent
-        className="bg-white sm:max-w-md"
+        className={["bg-white sm:max-w-md", className].filter(Boolean).join(" ")}
         showCloseButton={!pending}
       >
         <DialogHeader>
@@ -47,18 +54,21 @@ export function MovementConfirmDialog({
             Revisá el detalle. El movimiento se registra solo si lo confirmás.
           </DialogDescription>
         </DialogHeader>
-        <dl className="space-y-3 rounded-2xl bg-[#f7fbfc] px-4 py-3">
-          {lines.map((line) => (
-            <div key={line.label}>
-              <dt className="text-xs uppercase tracking-wide text-[#7a9095]">
-                {line.label}
-              </dt>
-              <dd className="font-medium break-words text-[#0b1d22]">
-                {line.value}
-              </dd>
-            </div>
-          ))}
-        </dl>
+        {lines.length > 0 ? (
+          <dl className="space-y-3 rounded-2xl bg-[#f7fbfc] px-4 py-3">
+            {lines.map((line) => (
+              <div key={`${line.label}-${line.value}`}>
+                <dt className="text-xs uppercase tracking-wide text-[#7a9095]">
+                  {line.label}
+                </dt>
+                <dd className="font-medium break-words text-[#0b1d22]">
+                  {line.value}
+                </dd>
+              </div>
+            ))}
+          </dl>
+        ) : null}
+        {children}
         <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
           <Button
             type="button"
@@ -70,7 +80,7 @@ export function MovementConfirmDialog({
           </Button>
           <Button
             type="button"
-            disabled={pending}
+            disabled={pending || confirmDisabled}
             onClick={onConfirm}
             className="bg-[#1f6f78] text-white hover:bg-[#18585f]"
           >

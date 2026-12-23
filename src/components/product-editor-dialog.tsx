@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState, type FormEvent } from "react";
+import { PRODUCT_CATEGORIES, isProductCategory } from "@/lib/categories";
 import type { PresentationUnit, Product, ProductPresentation } from "@/lib/types";
 import {
   DEFAULT_ELECTRODE_LENGTH_CM,
@@ -16,6 +17,7 @@ import {
   CONTAINER_UNITS,
   PRESENTATIONS,
   TAMBOR_LITERS,
+  isProductSketch,
   presentationDetails,
 } from "@/lib/presentation";
 import { Button } from "@/components/ui/button";
@@ -154,6 +156,8 @@ export function ProductEditorDialog({
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
   const electrode = isElectrodeText(draft.category, draft.description_es);
+  const completingSketch =
+    editing && product != null && isProductSketch(product) && !addingPresentation;
 
   useEffect(() => {
     if (!open) return;
@@ -208,6 +212,18 @@ export function ProductEditorDialog({
     }
     if (!selectedPresentation) {
       setError("Elegí el envase del producto");
+      return;
+    }
+    if (
+      !completingSketch &&
+      draft.category !== (product?.category ?? "") &&
+      !isProductCategory(draft.category)
+    ) {
+      setError("Elegí la categoría");
+      return;
+    }
+    if (!editing && !isProductCategory(draft.category)) {
+      setError("Elegí la categoría");
       return;
     }
     let packing: { content_unit: PresentationUnit; content_amount: number };
@@ -274,14 +290,18 @@ export function ProductEditorDialog({
           <DialogTitle>
             {addingPresentation
               ? "Nueva presentación"
-              : editing
-                ? "Editar producto"
-                : "Nuevo producto"}
+              : completingSketch
+                ? "Completar envase"
+                : editing
+                  ? "Editar producto"
+                  : "Nuevo producto"}
           </DialogTitle>
           <DialogDescription>
-            {electrode
-              ? "El electrodo se guarda por diámetro, tipo, longitud y kilos por caja. El mismo código puede tener otra caja con otros kilos."
-              : "El código numérico tiene 5 dígitos. La descripción y el envase son obligatorios."}
+            {completingSketch
+              ? "El código, la descripción y el resto de datos ya están cargados. Completá el envase y la presentación."
+              : electrode
+                ? "El electrodo se guarda por diámetro, tipo, longitud y kilos por caja. El mismo código puede tener otra caja con otros kilos."
+                : "El código numérico tiene 5 dígitos. La descripción, el envase y la presentación son obligatorios."}
           </DialogDescription>
         </DialogHeader>
         <form onSubmit={onSubmit} className="grid gap-3 sm:grid-cols-2">
@@ -292,6 +312,7 @@ export function ProductEditorDialog({
             value={draft.numeric_code}
             inputMode="numeric"
             maxLength={5}
+            readOnly={completingSketch}
             onChange={(value) =>
               setField("numeric_code", value.replace(/\D/g, "").slice(0, 5))
             }
@@ -301,6 +322,7 @@ export function ProductEditorDialog({
             label="Código de catálogo"
             required
             value={draft.code}
+            readOnly={completingSketch}
             onChange={(value) => setField("code", value)}
           />
           <div className="space-y-1.5 sm:col-span-2">
@@ -309,6 +331,7 @@ export function ProductEditorDialog({
               id="editor_name"
               value={draft.description_es}
               required
+              readOnly={completingSketch}
               onChange={(event) => setField("description_es", event.target.value)}
             />
           </div>
@@ -317,6 +340,7 @@ export function ProductEditorDialog({
             <Input
               id="editor_detail"
               value={draft.detail}
+              readOnly={completingSketch}
               onChange={(event) => setField("detail", event.target.value)}
             />
           </div>
@@ -324,15 +348,40 @@ export function ProductEditorDialog({
             id="editor_brand"
             label="Marca"
             value={draft.brand}
+            readOnly={completingSketch}
             onChange={(value) => setField("brand", value)}
           />
-          <Field
-            id="editor_category"
-            label="Rubro"
-            required
-            value={draft.category}
-            onChange={(value) => setField("category", value)}
-          />
+          {completingSketch ? (
+            <Field
+              id="editor_category"
+              label="Rubro"
+              required
+              value={draft.category}
+              readOnly
+              onChange={(value) => setField("category", value)}
+            />
+          ) : (
+            <div className="space-y-1.5">
+              <Label htmlFor="editor_category">Categoría *</Label>
+              <select
+                id="editor_category"
+                value={draft.category}
+                required
+                onChange={(event) => setField("category", event.target.value)}
+                className="h-10 w-full rounded-xl border border-[#d7e4e7] bg-white px-3 text-sm"
+              >
+                <option value="">Elegí la categoría</option>
+                {draft.category && !isProductCategory(draft.category) ? (
+                  <option value={draft.category}>{draft.category}</option>
+                ) : null}
+                {PRODUCT_CATEGORIES.map((item) => (
+                  <option key={item} value={item}>
+                    {item}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
           {electrode ? (
             <div className="grid gap-3 rounded-2xl bg-[#f7fbfb] p-3 sm:col-span-2 sm:grid-cols-3">
               <fieldset className="space-y-2 sm:col-span-3">
@@ -377,7 +426,7 @@ export function ProductEditorDialog({
           ) : null}
           {electrode ? null : (
           <fieldset className="space-y-2 sm:col-span-2">
-            <legend className="text-sm font-medium">Envase</legend>
+            <legend className="text-sm font-medium">Envase *</legend>
             <div className="flex flex-wrap gap-2">
               {PRESENTATIONS.map((item) => (
                 <Choice
@@ -540,7 +589,7 @@ export function ProductEditorDialog({
             >
               Cancelar
             </Button>
-            {editing && !addingPresentation ? (
+            {editing && !addingPresentation && !completingSketch ? (
               <Button
                 type="button"
                 variant="outline"
@@ -562,9 +611,11 @@ export function ProductEditorDialog({
                 ? "Guardando…"
                 : addingPresentation
                   ? "Guardar presentación"
-                  : editing
-                    ? "Guardar cambios"
-                    : "Crear producto"}
+                  : completingSketch
+                    ? "Guardar envase"
+                    : editing
+                      ? "Guardar cambios"
+                      : "Crear producto"}
             </Button>
           </div>
         </form>
@@ -582,6 +633,7 @@ function Field({
   type = "text",
   inputMode,
   maxLength,
+  readOnly = false,
 }: {
   id: string;
   label: string;
@@ -591,6 +643,7 @@ function Field({
   type?: string;
   inputMode?: "numeric";
   maxLength?: number;
+  readOnly?: boolean;
 }) {
   return (
     <div className="space-y-1.5">
@@ -603,6 +656,7 @@ function Field({
         type={type}
         value={value}
         required={required}
+        readOnly={readOnly}
         inputMode={inputMode}
         maxLength={maxLength}
         step={type === "number" ? "0.01" : undefined}

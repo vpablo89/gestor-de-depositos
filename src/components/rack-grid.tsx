@@ -1,12 +1,13 @@
 "use client";
 
-import { useMemo, useState } from "react";
 import {
-  ChevronDown,
-  ChevronLeft,
-  ChevronRight,
-  ChevronUp,
-} from "lucide-react";
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type PointerEvent as ReactPointerEvent,
+} from "react";
 import type { PalletItem, Product, SlotOccupancy } from "@/lib/types";
 import type { SessionUser } from "@/lib/auth";
 import { formatElectrode } from "@/lib/electrodes";
@@ -23,6 +24,7 @@ import {
   RackSlotActionsDialog,
   type RackSlotAction,
 } from "@/components/rack-slot-actions-dialog";
+import { WithdrawSuccessAlert } from "@/components/withdraw-success-alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -33,9 +35,170 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 
-const LEVELS = [3, 2, 1] as const;
-const POSITIONS_PER_PAGE = 4;
+const LEVELS_TOP_DOWN = [3, 2, 1] as const;
 const TOTAL_POSITIONS = 16;
+const TOTAL_LEVELS = 3;
+const GAP = 12;
+const CARD_HEIGHT = 280;
+const DRAG_THRESHOLD = 8;
+
+function clamp(value: number, min: number, max: number) {
+  return Math.min(max, Math.max(min, value));
+}
+
+function visibleColumnCount(width: number) {
+  if (width < 640) return 1;
+  if (width < 1024) return 2;
+  if (width < 1100) return 3;
+  return 4;
+}
+
+function SlotCard({
+  position,
+  level,
+  cell,
+  writable,
+  onOpen,
+  onAdd,
+}: {
+  position: number;
+  level: number;
+  cell: SlotOccupancy | undefined;
+  writable: boolean;
+  onOpen: (cell: SlotOccupancy) => void;
+  onAdd: (cell: SlotOccupancy | undefined) => void;
+}) {
+  const occupied = Boolean(cell?.pallet);
+
+  return (
+    <article
+      className={[
+        "flex h-full flex-col overflow-hidden rounded-2xl border p-4 shadow-sm",
+        occupied
+          ? "border-[#7ec8d1]/40 bg-[#0f3f45]/88 text-white"
+          : "border-white/25 bg-white/88 text-[#0b1d22]",
+      ].join(" ")}
+    >
+      <p
+        className={`text-xs uppercase tracking-wide ${
+          occupied ? "text-teal-100/80" : "text-[#5d7479]"
+        }`}
+      >
+        Posición {position} · {levelLabel(level)}
+      </p>
+      <p className="mt-1 font-heading text-lg">
+        {cell?.pallet?.label ?? "Vacío"}
+      </p>
+      {occupied && cell ? (
+        <button
+          type="button"
+          onClick={() => onOpen(cell)}
+          className="mt-3 min-h-0 flex-1 overflow-y-auto text-left"
+        >
+          {cell.items.length === 0 ? (
+            <p className="text-sm text-teal-50/80">
+              Pallet sin productos asignados.
+            </p>
+          ) : (
+            <ul className="space-y-2">
+              {groupSameProductItems(cell.items).map((group) => {
+                const product = group[0]?.product;
+                if (!product) return null;
+                const electrode = formatElectrode(product);
+                const packing = formatPresentation(product);
+                const grouped = describeGroupedStock(group);
+                const packingLine = grouped.variants.some(
+                  (stock) => stock.packages || stock.perPackage,
+                )
+                  ? null
+                  : packing;
+                return (
+                  <li
+                    key={group.map((item) => item.id).join("-")}
+                    className="rounded-xl bg-white/10 px-3 py-2"
+                  >
+                    <p className="text-xs text-teal-100/80">
+                      {product.numeric_code || product.code}
+                    </p>
+                    <p className="font-medium leading-snug">
+                      {product.description_es}
+                    </p>
+                    {electrode || packingLine ? (
+                      <p className="mt-1 text-xs text-teal-50/80">
+                        {[electrode, packingLine].filter(Boolean).join(" · ")}
+                      </p>
+                    ) : null}
+                    {group.length === 1 ? (
+                      <>
+                        {grouped.variants[0]?.packages ? (
+                          <p className="mt-1 text-sm font-semibold text-[#f0b429]">
+                            {grouped.variants[0].packages}
+                          </p>
+                        ) : null}
+                        {grouped.variants[0]?.perPackage ? (
+                          <p className="text-xs text-teal-50/90">
+                            {grouped.variants[0].perPackage}
+                          </p>
+                        ) : null}
+                        <p
+                          className={`text-sm font-semibold text-[#f0b429] ${
+                            grouped.variants[0]?.packages ? "" : "mt-1"
+                          }`}
+                        >
+                          {grouped.total}
+                        </p>
+                      </>
+                    ) : (
+                      <>
+                        <ul className="mt-1 space-y-1">
+                          {grouped.variants.map((stock, index) => (
+                            <li
+                              key={`${product.id}-${index}`}
+                              className="text-xs text-teal-50/90"
+                            >
+                              {[stock.packages, stock.perPackage, stock.total]
+                                .filter(Boolean)
+                                .join(" · ")}
+                            </li>
+                          ))}
+                        </ul>
+                        {grouped.packages ? (
+                          <p className="mt-1 text-sm font-semibold text-[#f0b429]">
+                            {grouped.packages}
+                          </p>
+                        ) : null}
+                        <p className="text-sm font-semibold text-[#f0b429]">
+                          {grouped.total}
+                        </p>
+                      </>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </button>
+      ) : (
+        <div className="mt-auto flex flex-1 flex-col justify-end pt-4">
+          <p className="mb-3 text-sm text-[#5d7479]">
+            Esta posición está libre.
+          </p>
+          {writable ? (
+            <Button
+              type="button"
+              className="w-full bg-[#f0b429] text-[#1a1200] hover:bg-[#e0a61f]"
+              onClick={() => onAdd(cell)}
+            >
+              Agregar productos
+            </Button>
+          ) : (
+            <p className="text-sm text-[#5d7479]">Sin productos</p>
+          )}
+        </div>
+      )}
+    </article>
+  );
+}
 
 export function RackGrid({
   rackId,
@@ -44,6 +207,8 @@ export function RackGrid({
   occupancy,
   products,
   user,
+  onSwipePastStart,
+  onSwipePastEnd,
 }: {
   rackId: string;
   title: string;
@@ -51,6 +216,8 @@ export function RackGrid({
   occupancy: SlotOccupancy[];
   products: Product[];
   user: SessionUser;
+  onSwipePastStart?: () => void;
+  onSwipePastEnd?: () => void;
 }) {
   const [selected, setSelected] = useState<SlotOccupancy | null>(null);
   const [intakeOpen, setIntakeOpen] = useState(false);
@@ -59,8 +226,29 @@ export function RackGrid({
   const [actionItem, setActionItem] = useState<
     (PalletItem & { product: Product }) | null
   >(null);
-  const [positionPage, setPositionPage] = useState(0);
-  const [levelIndex, setLevelIndex] = useState(0);
+  const [actionVariants, setActionVariants] = useState<
+    Array<PalletItem & { product: Product }>
+  >([]);
+  const [withdrawSuccess, setWithdrawSuccess] = useState<string | null>(null);
+  const [column, setColumn] = useState(0);
+  const [row, setRow] = useState(0);
+  const [offset, setOffset] = useState({ x: 0, y: 0 });
+  const [dragging, setDragging] = useState(false);
+  const [metrics, setMetrics] = useState({
+    cellWidth: 260,
+    visibleCols: 4,
+  });
+
+  const viewportRef = useRef<HTMLDivElement | null>(null);
+  const dragRef = useRef({
+    pointerId: -1,
+    startX: 0,
+    startY: 0,
+    originX: 0,
+    originY: 0,
+    moved: false,
+  });
+  const suppressClickRef = useRef(false);
 
   const slotMap = useMemo(() => {
     const result = new Map<string, SlotOccupancy>();
@@ -72,13 +260,159 @@ export function RackGrid({
 
   const filled = occupancy.filter((item) => item.pallet).length;
   const writable = canWrite(user.role);
-  const pageCount = Math.ceil(TOTAL_POSITIONS / POSITIONS_PER_PAGE);
-  const currentLevel = LEVELS[levelIndex] ?? 3;
-  const firstPosition = positionPage * POSITIONS_PER_PAGE + 1;
-  const visiblePositions = Array.from(
-    { length: POSITIONS_PER_PAGE },
-    (_, index) => firstPosition + index,
+  const visibleRows = 2;
+  const maxColumn = Math.max(0, TOTAL_POSITIONS - metrics.visibleCols);
+  const maxRow = Math.max(0, TOTAL_LEVELS - visibleRows);
+  const stepX = metrics.cellWidth + GAP;
+  const stepY = CARD_HEIGHT + GAP;
+  const firstPosition = column + 1;
+  const lastPosition = Math.min(
+    TOTAL_POSITIONS,
+    column + metrics.visibleCols,
   );
+  const visibleLevels = LEVELS_TOP_DOWN.slice(row, row + visibleRows);
+
+  useLayoutEffect(() => {
+    const viewport = viewportRef.current;
+    if (!viewport) return;
+
+    function measure() {
+      const node = viewportRef.current;
+      if (!node) return;
+      const width = node.clientWidth;
+      const visibleCols = visibleColumnCount(width);
+      const cellWidth =
+        (width - GAP * (visibleCols - 1)) / Math.max(visibleCols, 1);
+      setMetrics({ cellWidth, visibleCols });
+    }
+
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(viewport);
+    return () => observer.disconnect();
+  }, []);
+
+  useEffect(() => {
+    setColumn((value) => clamp(value, 0, maxColumn));
+    setRow((value) => clamp(value, 0, maxRow));
+  }, [maxColumn, maxRow]);
+
+  useEffect(() => {
+    if (dragging) return;
+    setOffset({
+      x: -column * stepX,
+      y: -row * stepY,
+    });
+  }, [column, row, stepX, stepY, dragging]);
+
+  useEffect(() => {
+    const viewport = viewportRef.current;
+    if (!viewport) return;
+
+    function handleWheel(event: WheelEvent) {
+      const absX = Math.abs(event.deltaX);
+      const absY = Math.abs(event.deltaY);
+      if (absX < 2 && absY < 2) return;
+      const horizontal =
+        event.deltaX > 12 || (absX < 2 && event.shiftKey && event.deltaY > 12)
+          ? 1
+          : event.deltaX < -12 ||
+              (absX < 2 && event.shiftKey && event.deltaY < -12)
+            ? -1
+            : 0;
+      const vertical =
+        !event.shiftKey && event.deltaY > 12
+          ? 1
+          : !event.shiftKey && event.deltaY < -12
+            ? -1
+            : 0;
+      const nextColumn = clamp(column + horizontal, 0, maxColumn);
+      const nextRow = clamp(row + vertical, 0, maxRow);
+      if (nextColumn === column && nextRow === row) return;
+      event.preventDefault();
+      setColumn(nextColumn);
+      setRow(nextRow);
+    }
+
+    viewport.addEventListener("wheel", handleWheel, { passive: false });
+    return () => viewport.removeEventListener("wheel", handleWheel);
+  }, [column, row, maxColumn, maxRow]);
+
+  function snapTo(nextX: number, nextY: number, swipeX: number) {
+    const nextColumn = clamp(Math.round(-nextX / stepX), 0, maxColumn);
+    const nextRow = clamp(Math.round(-nextY / stepY), 0, maxRow);
+    if (column === 0 && nextColumn === 0 && swipeX > 70) {
+      onSwipePastStart?.();
+    } else if (
+      column === maxColumn &&
+      nextColumn === maxColumn &&
+      swipeX < -70
+    ) {
+      onSwipePastEnd?.();
+    }
+    setColumn(nextColumn);
+    setRow(nextRow);
+    setOffset({
+      x: -nextColumn * stepX,
+      y: -nextRow * stepY,
+    });
+  }
+
+  function onPointerDown(event: ReactPointerEvent<HTMLDivElement>) {
+    if (event.button !== 0) return;
+    dragRef.current = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      originX: offset.x,
+      originY: offset.y,
+      moved: false,
+    };
+    suppressClickRef.current = false;
+  }
+
+  function onPointerMove(event: ReactPointerEvent<HTMLDivElement>) {
+    const drag = dragRef.current;
+    if (drag.pointerId !== event.pointerId) return;
+    const dx = event.clientX - drag.startX;
+    const dy = event.clientY - drag.startY;
+    if (!drag.moved && Math.hypot(dx, dy) < DRAG_THRESHOLD) return;
+    if (!drag.moved) {
+      drag.moved = true;
+      setDragging(true);
+      try {
+        event.currentTarget.setPointerCapture(event.pointerId);
+      } catch {
+        // Synthetic or already-released pointers can skip capture.
+      }
+    }
+    const minX = -maxColumn * stepX;
+    const minY = -maxRow * stepY;
+    setOffset({
+      x: clamp(drag.originX + dx, minX - 48, 48),
+      y: clamp(drag.originY + dy, minY - 48, 48),
+    });
+  }
+
+  function endDrag(event: ReactPointerEvent<HTMLDivElement>) {
+    const drag = dragRef.current;
+    if (drag.pointerId !== event.pointerId) return;
+    const dx = event.clientX - drag.startX;
+    const dy = event.clientY - drag.startY;
+    drag.pointerId = -1;
+    if (!drag.moved) return;
+    suppressClickRef.current = true;
+    setDragging(false);
+    snapTo(drag.originX + dx, drag.originY + dy, dx);
+  }
+
+  function jumpTo(position: number, level: number) {
+    const levelRow = LEVELS_TOP_DOWN.indexOf(
+      level as (typeof LEVELS_TOP_DOWN)[number],
+    );
+    setColumn(clamp(position - 1, 0, maxColumn));
+    setRow(clamp(levelRow, 0, maxRow));
+  }
 
   function openSlot(cell: SlotOccupancy | undefined) {
     if (!cell) return;
@@ -90,6 +424,12 @@ export function RackGrid({
     setSelected(cell);
     setIntakeOpen(true);
   }
+
+  const trackWidth =
+    TOTAL_POSITIONS * metrics.cellWidth + (TOTAL_POSITIONS - 1) * GAP;
+  const trackHeight = TOTAL_LEVELS * CARD_HEIGHT + (TOTAL_LEVELS - 1) * GAP;
+  const viewportHeight =
+    visibleRows * CARD_HEIGHT + (visibleRows - 1) * GAP + (maxRow > 0 ? 28 : 0);
 
   return (
     <section className="animate-fade-up relative overflow-hidden rounded-3xl border border-[#d7e4e7]/80 shadow-[0_20px_60px_rgba(11,29,34,0.08)]">
@@ -125,204 +465,117 @@ export function RackGrid({
           </div>
         </div>
 
-        <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
-          <Button
-            type="button"
-            variant="outline"
-            className="border-white/30 bg-white/90"
-            disabled={positionPage === 0}
-            onClick={() => setPositionPage((value) => Math.max(0, value - 1))}
-          >
-            <ChevronLeft className="h-4 w-4" />
-            Posiciones anteriores
-          </Button>
+        <div className="mb-3 flex flex-wrap items-end justify-between gap-3">
           <p className="text-sm text-white">
-            Posiciones {firstPosition}–{firstPosition + POSITIONS_PER_PAGE - 1}{" "}
-            de {TOTAL_POSITIONS}
+            Posiciones {firstPosition}–{lastPosition} de {TOTAL_POSITIONS}
+            {" · "}
+            {visibleLevels.map((level) => levelLabel(level)).join(" / ")}
           </p>
-          <Button
-            type="button"
-            variant="outline"
-            className="border-white/30 bg-white/90"
-            disabled={positionPage >= pageCount - 1}
-            onClick={() =>
-              setPositionPage((value) => Math.min(pageCount - 1, value + 1))
-            }
-          >
-            Posiciones siguientes
-            <ChevronRight className="h-4 w-4" />
-          </Button>
+          <p className="max-w-full text-xs text-teal-50/80">
+            Arrastrá en horizontal o en diagonal para recorrer el rack.
+          </p>
         </div>
 
-        <div className="mb-3 flex flex-wrap items-center justify-center gap-3">
-          <Button
-            type="button"
-            variant="outline"
-            className="border-white/30 bg-white/90"
-            disabled={levelIndex === 0}
-            onClick={() => setLevelIndex((value) => Math.max(0, value - 1))}
-          >
-            <ChevronUp className="h-4 w-4" />
-            Nivel superior
-          </Button>
-          <p className="min-w-[8rem] text-center text-sm font-medium text-white">
-            {levelLabel(currentLevel)}
-          </p>
-          <Button
-            type="button"
-            variant="outline"
-            className="border-white/30 bg-white/90"
-            disabled={levelIndex >= LEVELS.length - 1}
-            onClick={() =>
-              setLevelIndex((value) => Math.min(LEVELS.length - 1, value + 1))
-            }
-          >
-            Nivel inferior
-            <ChevronDown className="h-4 w-4" />
-          </Button>
+        <div
+          className="mb-4 grid gap-1"
+          style={{ gridTemplateColumns: `repeat(${TOTAL_POSITIONS}, minmax(0, 1fr))` }}
+          aria-label="Mapa del rack"
+        >
+          {LEVELS_TOP_DOWN.map((level, levelRow) =>
+            Array.from({ length: TOTAL_POSITIONS }, (_, index) => {
+              const position = index + 1;
+              const cell = slotMap.get(`${position}-${level}`);
+              const occupied = Boolean(cell?.pallet);
+              const inView =
+                position >= firstPosition &&
+                position <= lastPosition &&
+                levelRow >= row &&
+                levelRow < row + visibleRows;
+              return (
+                <button
+                  key={`${position}-${level}`}
+                  type="button"
+                  title={`Posición ${position} · ${levelLabel(level)}`}
+                  onClick={() => jumpTo(position, level)}
+                  className={[
+                    "h-3 rounded-sm transition",
+                    occupied ? "bg-[#f0b429]" : "bg-white/35",
+                    inView ? "ring-2 ring-white" : "opacity-70 hover:opacity-100",
+                  ].join(" ")}
+                />
+              );
+            }),
+          )}
         </div>
 
-        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-          {visiblePositions.map((position) => {
-            const cell = slotMap.get(`${position}-${currentLevel}`);
-            const occupied = Boolean(cell?.pallet);
-            return (
-              <article
-                key={`${position}-${currentLevel}`}
-                className={[
-                  "flex min-h-[268px] flex-col rounded-2xl border p-4 shadow-sm",
-                  occupied
-                    ? "border-[#7ec8d1]/40 bg-[#0f3f45]/88 text-white"
-                    : "border-white/25 bg-white/88 text-[#0b1d22]",
-                ].join(" ")}
-              >
-                <p
-                  className={`text-xs uppercase tracking-wide ${
-                    occupied ? "text-teal-100/80" : "text-[#5d7479]"
-                  }`}
-                >
-                  Posición {position} · {levelLabel(currentLevel)}
-                </p>
-                <p className="mt-1 font-heading text-lg">
-                  {cell?.pallet?.label ?? "Vacío"}
-                </p>
-                {occupied && cell ? (
-                  <button
-                    type="button"
-                    onClick={() => openSlot(cell)}
-                    className="mt-3 flex-1 text-left"
-                  >
-                    {cell.items.length === 0 ? (
-                      <p className="text-sm text-teal-50/80">
-                        Pallet sin productos asignados.
-                      </p>
-                    ) : (
-                      <ul className="space-y-2">
-                        {groupSameProductItems(cell.items).map((group) => {
-                          const product = group[0]?.product;
-                          if (!product) return null;
-                          const electrode = formatElectrode(product);
-                          const packing = formatPresentation(product);
-                          const grouped = describeGroupedStock(group);
-                          const packingLine =
-                            grouped.variants.some(
-                              (stock) => stock.packages || stock.perPackage,
-                            )
-                              ? null
-                              : packing;
-                          return (
-                            <li
-                              key={group.map((item) => item.id).join("-")}
-                              className="rounded-xl bg-white/10 px-3 py-2"
-                            >
-                              <p className="text-xs text-teal-100/80">
-                                {product.numeric_code || product.code}
-                              </p>
-                              <p className="font-medium leading-snug">
-                                {product.description_es}
-                              </p>
-                              {electrode || packingLine ? (
-                                <p className="mt-1 text-xs text-teal-50/80">
-                                  {[electrode, packingLine]
-                                    .filter(Boolean)
-                                    .join(" · ")}
-                                </p>
-                              ) : null}
-                              {group.length === 1 ? (
-                                <>
-                                  {grouped.variants[0]?.packages ? (
-                                    <p className="mt-1 text-sm font-semibold text-[#f0b429]">
-                                      {grouped.variants[0].packages}
-                                    </p>
-                                  ) : null}
-                                  {grouped.variants[0]?.perPackage ? (
-                                    <p className="text-xs text-teal-50/90">
-                                      {grouped.variants[0].perPackage}
-                                    </p>
-                                  ) : null}
-                                  <p
-                                    className={`text-sm font-semibold text-[#f0b429] ${
-                                      grouped.variants[0]?.packages ? "" : "mt-1"
-                                    }`}
-                                  >
-                                    {grouped.total}
-                                  </p>
-                                </>
-                              ) : (
-                                <>
-                                  <ul className="mt-1 space-y-1">
-                                    {grouped.variants.map((stock, index) => (
-                                      <li
-                                        key={`${product.id}-${index}`}
-                                        className="text-xs text-teal-50/90"
-                                      >
-                                        {[
-                                          stock.packages,
-                                          stock.perPackage,
-                                          stock.total,
-                                        ]
-                                          .filter(Boolean)
-                                          .join(" · ")}
-                                      </li>
-                                    ))}
-                                  </ul>
-                                  {grouped.packages ? (
-                                    <p className="mt-1 text-sm font-semibold text-[#f0b429]">
-                                      {grouped.packages}
-                                    </p>
-                                  ) : null}
-                                  <p className="text-sm font-semibold text-[#f0b429]">
-                                    {grouped.total}
-                                  </p>
-                                </>
-                              )}
-                            </li>
-                          );
-                        })}
-                      </ul>
-                    )}
-                  </button>
-                ) : (
-                  <div className="mt-auto flex flex-1 flex-col justify-end pt-4">
-                    <p className="mb-3 text-sm text-[#5d7479]">
-                      Esta posición está libre.
-                    </p>
-                    {writable ? (
-                      <Button
-                        type="button"
-                        className="w-full bg-[#f0b429] text-[#1a1200] hover:bg-[#e0a61f]"
-                        onClick={() => addProducts(cell)}
-                      >
-                        Agregar productos
-                      </Button>
-                    ) : (
-                      <p className="text-sm text-[#5d7479]">Sin productos</p>
-                    )}
-                  </div>
-                )}
-              </article>
-            );
-          })}
+        <div
+          ref={viewportRef}
+          tabIndex={0}
+          role="region"
+          aria-label={`Carrusel de ${title}`}
+          className={`relative overflow-hidden rounded-2xl outline-none ${
+            dragging ? "cursor-grabbing" : "cursor-grab"
+          }`}
+          style={{
+            height: viewportHeight,
+            touchAction: "none",
+          }}
+          onPointerDown={onPointerDown}
+          onPointerMove={onPointerMove}
+          onPointerUp={endDrag}
+          onPointerCancel={endDrag}
+          onClickCapture={(event) => {
+            if (!suppressClickRef.current) return;
+            event.preventDefault();
+            event.stopPropagation();
+            suppressClickRef.current = false;
+          }}
+          onKeyDown={(event) => {
+            if (event.key === "ArrowRight") {
+              event.preventDefault();
+              setColumn((value) => clamp(value + 1, 0, maxColumn));
+            } else if (event.key === "ArrowLeft") {
+              event.preventDefault();
+              setColumn((value) => clamp(value - 1, 0, maxColumn));
+            } else if (event.key === "ArrowDown") {
+              event.preventDefault();
+              setRow((value) => clamp(value + 1, 0, maxRow));
+            } else if (event.key === "ArrowUp") {
+              event.preventDefault();
+              setRow((value) => clamp(value - 1, 0, maxRow));
+            }
+          }}
+        >
+          <div
+            className="grid"
+            style={{
+              width: trackWidth,
+              height: trackHeight,
+              gap: GAP,
+              gridTemplateColumns: `repeat(${TOTAL_POSITIONS}, ${metrics.cellWidth}px)`,
+              gridTemplateRows: `repeat(${TOTAL_LEVELS}, ${CARD_HEIGHT}px)`,
+              transform: `translate(${offset.x}px, ${offset.y}px)`,
+              transition: dragging ? "none" : "transform 280ms ease",
+            }}
+          >
+            {LEVELS_TOP_DOWN.map((level) =>
+              Array.from({ length: TOTAL_POSITIONS }, (_, index) => {
+                const position = index + 1;
+                const cell = slotMap.get(`${position}-${level}`);
+                return (
+                  <SlotCard
+                    key={`${position}-${level}`}
+                    position={position}
+                    level={level}
+                    cell={cell}
+                    writable={writable}
+                    onOpen={openSlot}
+                    onAdd={addProducts}
+                  />
+                );
+              }),
+            )}
+          </div>
         </div>
       </div>
 
@@ -392,6 +645,7 @@ export function RackGrid({
                                       variant="outline"
                                       onClick={() => {
                                         setActionItem(item);
+                                        setActionVariants(group);
                                         setSlotAction("retirar");
                                       }}
                                     >
@@ -403,6 +657,7 @@ export function RackGrid({
                                       variant="outline"
                                       onClick={() => {
                                         setActionItem(item);
+                                        setActionVariants(group);
                                         setSlotAction("mover");
                                       }}
                                     >
@@ -461,17 +716,33 @@ export function RackGrid({
         slot={selected}
         product={actionItem?.product ?? null}
         quantityOnSlot={actionItem?.quantity ?? 0}
+        variants={actionVariants}
+        products={products}
         rackId={rackId}
         rackName={title}
         occupancy={occupancy}
         user={user}
+        onSelectVariant={(item) => {
+          const match = actionVariants.find(
+            (entry) => entry.product.id === item.product.id,
+          );
+          if (match) setActionItem(match);
+        }}
         onOpenChange={(open) => {
           if (!open) {
             setSlotAction(null);
             setActionItem(null);
+            setActionVariants([]);
             setSelected(null);
           }
         }}
+        onWithdrawn={(summary) => setWithdrawSuccess(summary)}
+      />
+
+      <WithdrawSuccessAlert
+        open={withdrawSuccess != null}
+        summary={withdrawSuccess ?? ""}
+        onClose={() => setWithdrawSuccess(null)}
       />
 
       <RackMoveAllDialog

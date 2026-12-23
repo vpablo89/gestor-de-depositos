@@ -5,6 +5,7 @@ import { format } from "date-fns";
 import { es } from "date-fns/locale";
 import type { Movement, Product } from "@/lib/types";
 import { formatStock } from "@/lib/presentation";
+import { outboundDestinationLabel } from "@/lib/outbound";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -78,10 +79,11 @@ export function MovementHistory() {
     <section className="space-y-4 rounded-3xl border border-[#d7e4e7] bg-white p-5">
       <div>
         <h2 className="font-heading text-xl text-[#0b1d22]">
-          Historial de movimientos
+          Reportes de movimientos
         </h2>
         <p className="mt-1 text-sm text-[#5d7479]">
-          Entradas, salidas y movimientos internos. {pageSize} por página.
+          Cada movimiento genera un reporte con producto, cantidad, lugar,
+          destino y persona. {pageSize} por página.
         </p>
       </div>
       <fieldset className="flex flex-wrap gap-2">
@@ -121,7 +123,9 @@ export function MovementHistory() {
             <li key={item.id} className="flex flex-wrap items-start justify-between gap-3 py-3">
               <div>
                 <p className="font-medium text-[#0b1d22]">
-                  {item.product.description_es}
+                  {item.movement_number > 0
+                    ? `Nº ${item.movement_number} · ${item.product.description_es}`
+                    : item.product.description_es}
                 </p>
                 <p className="text-xs text-[#5d7479]">
                   {item.product.code} · {formatStock(item.product, item.quantity)} ·{" "}
@@ -132,6 +136,16 @@ export function MovementHistory() {
                     ? `${item.source_location_label ?? "—"} → ${item.dest_location_label ?? "—"}`
                     : item.location_label || "—"}
                 </p>
+                {item.movement_type === "salida" ? (
+                  <p className="mt-1 text-xs text-[#5d7479]">
+                    Destino:{" "}
+                    {outboundDestinationLabel({
+                      outbound_kind: item.outbound_kind,
+                      cliente_nombre: item.cliente_nombre,
+                      movimiento_comentario: item.movimiento_comentario,
+                    }) || "—"}
+                  </p>
+                ) : null}
                 {item.inbound_kind === "inicial" ? (
                   <p className="mt-1 text-xs text-[#5d7479]">Ingreso inicial</p>
                 ) : null}

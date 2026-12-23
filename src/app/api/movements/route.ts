@@ -5,7 +5,12 @@ import {
   presentationDetails,
   intakeStockQuantity,
 } from "@/lib/presentation";
-import { canWrite, ROLE_LABELS, isAppRole } from "@/lib/roles";
+import { canViewReports, canWrite, ROLE_LABELS, isAppRole } from "@/lib/roles";
+import {
+  isOutboundKind,
+  outboundDestinationLabel,
+  validateWithdrawDestination,
+} from "@/lib/outbound";
 import {
   completeMovementRemito,
   getMovement,
@@ -79,6 +84,12 @@ export async function GET(request: Request) {
   if (session.error) return session.error;
   const params = new URL(request.url).searchParams;
   if (params.has("page")) {
+    if (!canViewReports(session.user.role)) {
+      return Response.json(
+        { error: "Solo administradores, propietarios o encargados pueden consultar los reportes" },
+        { status: 403 },
+      );
+    }
     const type = params.get("type");
     const movementType =
       type === "entrada" || type === "salida" || type === "interno"
@@ -208,7 +219,7 @@ export async function POST(request: Request) {
         );
       }
       const inbound = original.movement_type === "salida";
-      await registerMovement({
+      const registered = await registerMovement({
         movement_type: inbound ? "entrada" : "salida",
         product_id: original.product_id,
         quantity,
@@ -219,9 +230,9 @@ export async function POST(request: Request) {
         location_id: String(body.location_id ?? "").trim() || null,
         inbound_kind: inbound ? "otro" : null,
         related_movement_id: original.id,
-        movimiento_comentario: `Devolución del movimiento ${original.id}`,
+        movimiento_comentario: `Devolución del movimiento ${original.movement_number || original.id}`,
       });
-      return Response.json({ ok: true }, { status: 201 });
+      return Response.json({ ok: true, movements: [registered] }, { status: 201 });
     } catch (error) {
       return Response.json(
         { error: error instanceof Error ? error.message : "Error al registrar" },
@@ -256,19 +267,20 @@ export async function POST(request: Request) {
   const outboundKind =
     movementType === "salida" ? String(body.outbound_kind ?? "") : null;
 
-  if (movementType === "salida" && !outboundKind) {
-    return Response.json(
-      { error: "Seleccione el destino de la salida" },
-      { status: 400 },
-    );
-  }
-
-  if (movementType === "salida" && outboundKind === "cliente") {
-    if (!String(body.cliente_nombre ?? "").trim()) {
+  if (movementType === "salida") {
+    if (!outboundKind || !isOutboundKind(outboundKind)) {
       return Response.json(
-        { error: "Ingrese el nombre del cliente" },
+        { error: "Seleccione el destino de la mercadería retirada" },
         { status: 400 },
       );
+    }
+    const destinationError = validateWithdrawDestination({
+      outbound_kind: outboundKind,
+      cliente_nombre: String(body.cliente_nombre ?? ""),
+      movimiento_comentario: String(body.movimiento_comentario ?? ""),
+    });
+    if (destinationError) {
+      return Response.json({ error: destinationError }, { status: 400 });
     }
   }
 
@@ -277,6 +289,7 @@ export async function POST(request: Request) {
     : [body];
 
   try {
+    const registered = [];
     for (const item of items) {
       await applyPackaging(item, "variant");
       const quantity = quantityFromItem(item);
@@ -290,53 +303,57 @@ export async function POST(request: Request) {
           detailParts.push(String(body.movimiento_comentario ?? "").trim());
         }
       } else {
-        const labels: Record<string, string> = {
-          ferreteria: "Stock ferretería",
-          cliente: `Cliente: ${String(body.cliente_nombre ?? "").trim()}`,
-          sucursal: "Envío a otra sucursal",
-          consumo_interno: "Consumo interno",
-        };
-        detailParts.push(labels[outboundKind ?? ""] ?? outboundKind ?? "");
-        detailParts.push(String(body.movimiento_comentario ?? "").trim());
+        detailParts.push(
+          outboundDestinationLabel({
+            outbound_kind: outboundKind,
+            cliente_nombre: String(body.cliente_nombre ?? ""),
+            movimiento_comentario: String(body.movimiento_comentario ?? ""),
+          }),
+        );
+        if (outboundKind !== "otro") {
+          detailParts.push(String(body.movimiento_comentario ?? "").trim());
+        }
       }
 
-      await registerMovement({
-        movement_type: movementType,
-        product_id: String(item.product_id ?? ""),
-        quantity,
-        person_name: resolvedName,
-        person_role: resolvedRole,
-        notes: detailParts.filter(Boolean).join(" · "),
-        location_label: String(body.location_label ?? item.location_label ?? "").trim(),
-        location_id:
-          String(body.location_id ?? item.location_id ?? "").trim() || null,
-        inbound_kind: movementType === "entrada" ? inboundKind : null,
-        proveedor_nombre:
-          movementType === "entrada" && inboundKind === "proveedor"
-            ? String(body.proveedor_nombre ?? "").trim() || null
-            : null,
-        remito_fecha:
-          movementType === "entrada" && inboundKind === "proveedor"
-            ? String(body.remito_fecha ?? "") || null
-            : null,
-        remito_numero:
-          movementType === "entrada" && inboundKind === "proveedor"
-            ? String(body.remito_numero ?? "").trim() || null
-            : null,
-        remito_detalle:
-          movementType === "entrada" && inboundKind === "proveedor"
-            ? String(body.remito_detalle ?? "").trim() || null
-            : null,
-        outbound_kind: movementType === "salida" ? outboundKind : null,
-        cliente_nombre:
-          movementType === "salida" && outboundKind === "cliente"
-            ? String(body.cliente_nombre ?? "").trim()
-            : null,
-        movimiento_comentario:
-          String(body.movimiento_comentario ?? "").trim() || null,
-      });
+      registered.push(
+        await registerMovement({
+          movement_type: movementType,
+          product_id: String(item.product_id ?? ""),
+          quantity,
+          person_name: resolvedName,
+          person_role: resolvedRole,
+          notes: detailParts.filter(Boolean).join(" · "),
+          location_label: String(body.location_label ?? item.location_label ?? "").trim(),
+          location_id:
+            String(body.location_id ?? item.location_id ?? "").trim() || null,
+          inbound_kind: movementType === "entrada" ? inboundKind : null,
+          proveedor_nombre:
+            movementType === "entrada" && inboundKind === "proveedor"
+              ? String(body.proveedor_nombre ?? "").trim() || null
+              : null,
+          remito_fecha:
+            movementType === "entrada" && inboundKind === "proveedor"
+              ? String(body.remito_fecha ?? "") || null
+              : null,
+          remito_numero:
+            movementType === "entrada" && inboundKind === "proveedor"
+              ? String(body.remito_numero ?? "").trim() || null
+              : null,
+          remito_detalle:
+            movementType === "entrada" && inboundKind === "proveedor"
+              ? String(body.remito_detalle ?? "").trim() || null
+              : null,
+          outbound_kind: movementType === "salida" ? outboundKind : null,
+          cliente_nombre:
+            movementType === "salida" && outboundKind === "cliente"
+              ? String(body.cliente_nombre ?? "").trim()
+              : null,
+          movimiento_comentario:
+            String(body.movimiento_comentario ?? "").trim() || null,
+        }),
+      );
     }
-    return Response.json({ ok: true }, { status: 201 });
+    return Response.json({ ok: true, movements: registered }, { status: 201 });
   } catch (error) {
     return Response.json(
       { error: error instanceof Error ? error.message : "Error al registrar" },
